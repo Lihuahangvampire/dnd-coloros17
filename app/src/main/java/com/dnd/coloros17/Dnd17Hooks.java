@@ -142,6 +142,12 @@ public final class Dnd17Hooks {
     private static final int DELETE_HOLDER_TAG = 0x7f0a0003;
     // 磁贴一级面板内嵌"新增预设时长"滚轮的覆盖层 tag（融合面板，不跳管理界面）
     private static final int WHEEL_OVERLAY_TAG = 0x7f0a0005;
+    // 删除图标 holder 里保存"原父容器 / 原布局参数 / 原下标"的 keyed tag。
+    // 结构被包进 FrameLayout 后，RecyclerView 回收复用会把残留结构带到
+    // header/保持开启/自定义入口等不参与删除的行上，导致面板测量异常。
+    private static final int RESTORE_PARENT_KEY = 0x7f0a0006;
+    private static final int RESTORE_LP_KEY = 0x7f0a0007;
+    private static final int RESTORE_INDEX_KEY = 0x7f0a0008;
     // 最近一次展示的磁贴 detail 面板根容器（点击"自定义时长…"时在其内部覆盖滚轮）
     private static volatile ViewGroup lastDetailRoot = null;
     // 内嵌滚轮时被临时隐藏的时长列表（LinearLayout 占位：列表 GONE 后滚轮覆盖层才能占满）
@@ -413,6 +419,18 @@ public final class Dnd17Hooks {
                                 } catch (Throwable ignored) {
                                 }
                                 if (!preciseEnabled(rowCtx)) return;
+                                // ★ 复用行结构恢复：删除态把 RadioButton 包进了 FrameLayout，
+                                // 该 holder 被 RecyclerView 复用给 header/保持开启/自定义入口等
+                                // 不参与删除的行时，残留结构会让面板测量/渲染异常（关再开一片空白）。
+                                // bind 先恢复原生结构，参与删除的行随后会按需重包。
+                                try {
+                                    Object h0 = param.args[0];
+                                    Object c0 = XposedHelpers.getObjectField(h0, "mCheckedTextView");
+                                    if (c0 instanceof RadioButton) {
+                                        restoreCheckStructure((RadioButton) c0);
+                                    }
+                                } catch (Throwable ignored) {
+                                }
                                 // 恢复系统原生按压高亮（COUIStateEffectDrawable）。
                                 // 白闪的真正成因是：抬手后系统整表重绑，正在淡出的高亮跟被复用的
                                 // View 一起跑到上一个下标。解决办法不是关掉高亮，而是让重绑等
@@ -489,7 +507,9 @@ public final class Dnd17Hooks {
                                     }
                                     ((RadioButton) checkObj).setChecked(want);
                                 }
-                                // 长按进入删除态：给该行套上删除图标（红底白叉），点击图标即删除
+                                // 长按进入删除态。关键：非删除态保持系统原生行结构（不包装
+                                // RadioButton），只有长按现场才包装。否则每次 bind（含滚动到底
+                                // 绑定的 22:30 等行）都改动结构，关闭免打扰再重开面板会一片空白。
                                 Object itemViewObj = XposedHelpers.getObjectField(holder, "itemView");
                                 if (itemViewObj instanceof View && checkObj instanceof RadioButton) {
                                     final View itemView = (View) itemViewObj;
@@ -502,14 +522,13 @@ public final class Dnd17Hooks {
                                     if (tileObj == null) return;
                                     final Object fTile = tileObj;
                                     final Context fCtx = (Context) XposedHelpers.getObjectField(fTile, "mContext");
-                                    // 先套上删除图标（返回该行图标实例），长按时直接改它的可见性：
-                                    // 不走 notifyDataSetChanged，避免整表重绑打断按压态造成白底依次闪动
-                                    final DeleteIconView delIcon = wrapCheckWithDeleteNewArch(
-                                            itemView, fTile, fCtx, checkRb, minutes);
                                     itemView.setOnLongClickListener(new View.OnLongClickListener() {
                                         @Override
                                         public boolean onLongClick(View v) {
-                                            enterDeleteModeNewArch(minutes, delIcon);
+                                            // 长按现场包装 + 进入删除态，不 notify，不打断按压态
+                                            DeleteIconView icon = wrapCheckWithDeleteNewArch(
+                                                    itemView, fTile, fCtx, checkRb, minutes);
+                                            enterDeleteModeNewArch(minutes, icon);
                                             return true;
                                         }
                                     });
@@ -617,6 +636,24 @@ public final class Dnd17Hooks {
                         protected void beforeHookedMethod(MethodHookParam param) {
                             try {
                                 Object tile = XposedHelpers.getObjectField(param.thisObject, "this$0");
+                                // 免打扰关闭态：完全交回系统原生，不做任何干预。
+                                // 此时系统返回"免打扰已关闭"空态，时长列表处于 GONE。
+                                // 任何对列表的改动（改数组/notify/清删除态）都会在面板挂载后
+                                // 留下 0x0 的内容宿主，导致之后重开面板一片空白。
+                                // 模块在关闭态本就没有可见元素需要维护，直接放行即可。
+                                Context zctx = (Context) XposedHelpers.getObjectField(tile, "mContext");
+                                int zz = android.provider.Settings.Global.getInt(
+                                        zctx.getContentResolver(), "zen_mode", 0);
+                                if (zz == 0) {
+                                    // 关闭态只做一件事：确保 sAllMinutes 已初始化。
+                                    // 否则模块加载后第一次打开面板就是关闭态时，之后在面板里
+                                    // 直接开启免打扰，bind 会因 sAllMinutes==null 而退回到系统
+                                    // stock 档位，自定义档位（如 22:30）会暂时丢失。
+                                    if (sAllMinutes == null) {
+                                        sAllMinutes = new ArrayList<>(sortedAllMinutes(zctx));
+                                    }
+                                    return;
+                                }
                                 // 面板重建即退出删除态：否则 pendingDeleteMinutes 会跨面板残留，
                                 // 退出控制中心再进来还能看到删除图标，且长按错位
                                 exitDeleteModeNewArch();
@@ -644,22 +681,42 @@ public final class Dnd17Hooks {
                                     XposedBridge.log("DNDCustom: new-arch list="
                                             + list.getClass().getName());
                                 }
+                                Context actx = (Context) XposedHelpers.getObjectField(tile, "mContext");
+                                int zenNow = android.provider.Settings.Global.getInt(
+                                        actx.getContentResolver(), "zen_mode", 0);
                                 // zen 关闭时系统返回的是"免打扰已关闭"空态视图。
                                 // 旧实现会把它换成本地缓存的列表父容器——但那个父容器
                                 // 属于上一次已经被移除的面板视图树，挂不进新窗口，
                                 // 结果整个面板空白（只剩模糊+压暗）。这里交回系统原生视图。
                                 View res = (View) param.getResult();
                                 if (res != null) {
-                                    if (res.getVisibility() != View.VISIBLE) res.setVisibility(View.VISIBLE);
-                                    if (res.getAlpha() != 1f) res.setAlpha(1f);
+                                    // ★ 关键：zen 关闭态不干预 res 的 visibility/alpha。
+                                    // 之前无条件 setVisibility(VISIBLE)+setAlpha(1f) 会干扰系统
+                                    // 对空态视图的挂载/淡入流程（滚动后尤其明显），
+                                    // 导致 ViewDialog 容器空挂（容器在、内容 0x0）。
+                                    if (zenNow != 0) {
+                                        if (res.getVisibility() != View.VISIBLE) res.setVisibility(View.VISIBLE);
+                                        if (res.getAlpha() != 1f) res.setAlpha(1f);
+                                    }
                                     XposedBridge.log("DNDCustom: cDV res=" + res.getClass().getSimpleName()
                                             + (list != null && containsView(res, list) ? " (with list)" : " (native)"));
                                 }
-                                // 数组已改写：通知 adapter 重算 item 数并重绑
-                                try {
-                                    Object adp = XposedHelpers.getObjectField(tile, "mAdapter");
-                                    if (adp != null) XposedHelpers.callMethod(adp, "notifyDataSetChanged");
-                                } catch (Throwable ignored) {
+                                // 数组已改写：通知 adapter 重算 item 数并重绑。
+                                // 关键：只在免打扰真实开启（zen != 0）时才 notify。
+                                // ColorOS 17 的 zen 关闭空态实现是：mDndList 自身保持 VISIBLE，
+                                // 但通过祖先容器 GONE 隐藏它，所以 getVisibility() 会误判为可见，
+                                // isShown() 才是 false。对这条隐藏列表 notify 会把面板内容高度
+                                // 算成 0，之后从控制中心再点磁贴呼出的面板就是一片空白。
+                                XposedBridge.log("DNDCustom: cDV list vis="
+                                        + (list != null ? list.getVisibility() : -1)
+                                        + " shown=" + (list != null && list.isShown())
+                                        + " zen=" + zenNow);
+                                if (zenNow != 0 && list != null) {
+                                    try {
+                                        Object adp = XposedHelpers.getObjectField(tile, "mAdapter");
+                                        if (adp != null) XposedHelpers.callMethod(adp, "notifyDataSetChanged");
+                                    } catch (Throwable ignored) {
+                                    }
                                 }
                             } catch (Throwable t) {
                                 XposedBridge.log("DNDCustom: new-arch cDV after err " + t);
@@ -1140,13 +1197,21 @@ public final class Dnd17Hooks {
         }
     }
 
-    /** 把当前删除图标收起（幂等） */
+    /** 把当前删除图标收起（幂等），并恢复该行 RadioButton 的原生结构 */
     private static void hideDeleteIconDirect() {
         DeleteIconView i = sDeleteIcon;
         sDeleteIcon = null;
         if (i != null) {
             try {
                 i.setVisibility(View.GONE);
+                // 删除态结束即恢复原生结构，避免包装残留被回收后带进下次面板
+                ViewParent hp = i.getParent();
+                if (hp instanceof FrameLayout) {
+                    FrameLayout holder = (FrameLayout) hp;
+                    if (holder.getChildCount() > 0 && holder.getChildAt(0) instanceof RadioButton) {
+                        restoreCheckStructure((RadioButton) holder.getChildAt(0));
+                    }
+                }
             } catch (Throwable ignored) {
             }
         }
@@ -1276,6 +1341,10 @@ public final class Dnd17Hooks {
                 parent.removeView(check);
                 holder = new FrameLayout(ctx);
                 holder.setTag(DELETE_HOLDER_TAG);
+                // 记录原父容器 / 原布局参数 / 原下标，供 bind 复用行时恢复结构。
+                holder.setTag(RESTORE_PARENT_KEY, parent);
+                holder.setTag(RESTORE_LP_KEY, lp);
+                holder.setTag(RESTORE_INDEX_KEY, idx);
                 holder.setLayoutParams(lp);
                 check.setLayoutParams(new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1318,6 +1387,35 @@ public final class Dnd17Hooks {
         } catch (Throwable t) {
             XposedBridge.log("DNDCustom: wrapCheckWithDeleteNewArch err " + t);
             return null;
+        }
+    }
+
+    /**
+     * 把被 wrapCheckWithDeleteNewArch 包进 FrameLayout 的 RadioButton 恢复回原父容器。
+     * RecyclerView 复用行时，删除态 holder 会被复用给 header/保持开启/自定义入口等
+     * 不参与删除的行；这些行不再重包，残留的 FrameLayout 会让 ListSelectedItemLayout
+     * 测量/渲染异常（表现为关闭再打开面板一片空白）。bind 时先恢复，再按行类型重包。
+     */
+    private static void restoreCheckStructure(RadioButton check) {
+        try {
+            ViewParent p = check.getParent();
+            if (!(p instanceof FrameLayout)) return;
+            FrameLayout holder = (FrameLayout) p;
+            Object tag = holder.getTag();
+            if (!(tag instanceof Integer) || ((Integer) tag).intValue() != DELETE_HOLDER_TAG) return;
+            ViewGroup originalParent = (ViewGroup) holder.getTag(RESTORE_PARENT_KEY);
+            // 仅当 holder 还挂在原父容器下才恢复；视图树已重建时贸然操作会把 check 弄丢
+            if (originalParent == null || holder.getParent() != originalParent) return;
+            ViewGroup.LayoutParams origLp = (ViewGroup.LayoutParams) holder.getTag(RESTORE_LP_KEY);
+            Object idxObj = holder.getTag(RESTORE_INDEX_KEY);
+            int idx = (idxObj instanceof Integer) ? ((Integer) idxObj).intValue() : -1;
+            if (idx < 0) return;
+            holder.removeAllViews();
+            originalParent.removeView(holder);
+            check.setLayoutParams(origLp != null ? origLp : new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            originalParent.addView(check, Math.min(idx, originalParent.getChildCount()));
+        } catch (Throwable ignored) {
         }
     }
 
