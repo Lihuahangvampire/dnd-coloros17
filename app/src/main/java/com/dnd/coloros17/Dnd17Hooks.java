@@ -29,6 +29,7 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -619,6 +620,11 @@ public final class Dnd17Hooks {
                                 // 面板重建即退出删除态：否则 pendingDeleteMinutes 会跨面板残留，
                                 // 退出控制中心再进来还能看到删除图标，且长按错位
                                 exitDeleteModeNewArch();
+                                // 面板重建即清掉内嵌滚轮残留：上次滚轮可能因为面板被提前关闭
+                                // 而没走到 removeInlineWheel，列表会一直保持 GONE，
+                                // 下一次打开面板就是一片空白（只剩背景模糊/压暗）
+                                removeInlineWheel();
+                                lastDetailRoot = null;
                                 // 免打扰处于关闭态时，模块侧记账（选中/删除态）一律作废，
                                 // 显示完全交回系统：关闭再打开的效果与原生一致
                                 syncPickWithRealityNewArch(tile);
@@ -638,14 +644,16 @@ public final class Dnd17Hooks {
                                     XposedBridge.log("DNDCustom: new-arch list="
                                             + list.getClass().getName());
                                 }
-                                // zen 关闭时系统可能返回空态视图：若返回视图不含列表，改用列表容器
+                                // zen 关闭时系统返回的是"免打扰已关闭"空态视图。
+                                // 旧实现会把它换成本地缓存的列表父容器——但那个父容器
+                                // 属于上一次已经被移除的面板视图树，挂不进新窗口，
+                                // 结果整个面板空白（只剩模糊+压暗）。这里交回系统原生视图。
                                 View res = (View) param.getResult();
-                                if (res != null && list != null && !containsView(res, list)) {
-                                    ViewGroup lc = (ViewGroup) list.getParent();
-                                    if (lc != null) {
-                                        param.setResult(lc);
-                                        XposedBridge.log("DNDCustom: new-arch empty state -> list container");
-                                    }
+                                if (res != null) {
+                                    if (res.getVisibility() != View.VISIBLE) res.setVisibility(View.VISIBLE);
+                                    if (res.getAlpha() != 1f) res.setAlpha(1f);
+                                    XposedBridge.log("DNDCustom: cDV res=" + res.getClass().getSimpleName()
+                                            + (list != null && containsView(res, list) ? " (with list)" : " (native)"));
                                 }
                                 // 数组已改写：通知 adapter 重算 item 数并重绑
                                 try {
@@ -1225,14 +1233,20 @@ public final class Dnd17Hooks {
             }
             XposedBridge.log("DNDCustom: zen=" + zen + " no manual countdown -> clear picked/delete"
                     + " (selected " + sel + " -> 0)");
-            // 面板若正开着（用户点面板里的开关切换/规则拉起），让系统按真实状态重绘一次。
-            // 免打扰关闭时列表是 GONE，此刻 notify 不会真正 bind，故补一次延后重绘：
-            // 开关再打开后列表回到可见，第二次 notify 才会把残留的圆点/删除图标清掉。
+            // 面板若正开着，且列表此刻可见（zen 开启态）才重绘。
+            // 这里绝不能盲目多次 notify：zen 关闭时列表已 GONE，对隐藏列表连续
+            // notifyDataSetChanged 会把 SystemUI 的面板内容高度算成 0，
+            // 之后从控制中心再点磁贴呼出的面板就是"一片空白只剩余化背景"。
+            // 状态本身已经通过写 selected=0 + 图标 GONE 收干净，可见列表会自然重绑。
             final Object fTile = tile;
             Handler h = new Handler(Looper.getMainLooper());
-            h.post(() -> refreshList(fTile));
-            h.postDelayed(() -> refreshList(fTile), 400L);
-            h.postDelayed(() -> refreshList(fTile), 1000L);
+            h.post(() -> {
+                try {
+                    View lv = sDndList;
+                    if (lv != null && lv.isShown()) refreshList(fTile);
+                } catch (Throwable ignored) {
+                }
+            });
         } catch (Throwable t) {
             XposedBridge.log("DNDCustom: syncPickWithRealityNewArch err " + t);
         }
