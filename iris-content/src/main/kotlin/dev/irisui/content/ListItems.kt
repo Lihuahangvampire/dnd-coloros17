@@ -110,7 +110,7 @@ fun IrisListItem(
             Spacer(Modifier.width(16.dp))
         }
         Column(Modifier.weight(1f)) {
-            IrisText(headline, style = IrisTheme.typography.body)
+            IrisText(headline, style = IrisTheme.typography.rowTitle)
             if (supporting != null) {
                 IrisText(
                     supporting,

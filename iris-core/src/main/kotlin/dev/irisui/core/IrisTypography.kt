@@ -50,6 +50,8 @@ class IrisTypography(
     val headline: TextStyle = style(16f, 21.66f, 575),
     /** List item titles (drawn at weight 575). */
     val body: TextStyle = style(16f, 21.66f, 575),
+    /** 本应用列表行的主标题：比 stock body 再大一号，长中文标题更易读 */
+    val rowTitle: TextStyle = style(17f, 23f, 575),
     /** Dialog message, list item summary (13 sp). */
     val bodySmall: TextStyle = style(13f, 17.84f, 400),
     val subtitle: TextStyle = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
@@ -62,7 +64,7 @@ class IrisTypography(
     /** Rows of popup menus (15 sp, regular weight). */
     val menuItem: TextStyle = style(15f, 19.87f, 400),
     /** Group header above cards ("Volume", drawn at weight 575). */
-    val sectionHeader: TextStyle = style(12f, 16.05f, 575),
+    val sectionHeader: TextStyle = style(14f, 18.96f, 575),
     /** Small secondary text such as the line under a sheet title (12 sp). */
     val caption: TextStyle = style(12f, 16.05f, 400),
 )

@@ -1271,41 +1271,52 @@ public final class Dnd17Hooks {
             int pad = dp(ctx, 22);
             overlay.setPadding(pad, 0, pad, 0);
 
-            // 上轻下重的弹性留白：内容组整体略高于面板内容区中线，避免“悬在半空”的松散感
+            // 三段等权留白：标题组 / 说明 / 按钮行在面板内容区里竖向均分，不留单侧大空档
             overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.92f));
-            // 圆形警示徽标：给纯文字确认块一个视觉锚点，避免大片留白显得空
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            // 标题组：大号「删除档位」在左、放大的警示徽标在右，标题占徽标左上方
+            LinearLayout headRow = new LinearLayout(ctx);
+            headRow.setOrientation(LinearLayout.HORIZONTAL);
+            headRow.setGravity(Gravity.CENTER);
+            TextView title = new TextView(ctx);
+            title.setText("删除档位");
+            title.setTextColor(0xFFFFFFFF);
+            title.setTextSize(22);
+            title.setTypeface(title.getTypeface(), Typeface.BOLD);
+            title.setGravity(Gravity.CENTER_VERTICAL);
             TextView badge = new TextView(ctx);
             badge.setText("!");
             badge.setTextColor(0xFFE5484D);
-            badge.setTextSize(22);
+            badge.setTextSize(26);
             badge.setTypeface(badge.getTypeface(), Typeface.BOLD);
             badge.setGravity(Gravity.CENTER);
             GradientDrawable badgeBg = new GradientDrawable();
             badgeBg.setShape(GradientDrawable.OVAL);
             badgeBg.setColor(0x24E5484D);
             badge.setBackground(badgeBg);
-            LinearLayout.LayoutParams blpBadge = new LinearLayout.LayoutParams(dp(ctx, 44), dp(ctx, 44));
-            blpBadge.bottomMargin = dp(ctx, 14);
-            overlay.addView(badge, blpBadge);
-            TextView title = new TextView(ctx);
-            title.setText("删除档位");
-            title.setTextColor(0xFFFFFFFF);
-            title.setTextSize(16);
-            title.setTypeface(title.getTypeface(), Typeface.BOLD);
-            title.setGravity(Gravity.CENTER);
-            overlay.addView(title, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            headRow.addView(title, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(ctx, 54), dp(ctx, 54));
+            badgeLp.leftMargin = dp(ctx, 12);
+            badgeLp.topMargin = dp(ctx, 8);
+            headRow.addView(badge, badgeLp);
+            overlay.addView(headRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
             TextView msg = new TextView(ctx);
             msg.setText("删除「" + formatPreset(minutes) + "」？");
             msg.setTextColor(0x99FFFFFF);
-            msg.setTextSize(13);
+            msg.setTextSize(14);
             msg.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            mp.topMargin = dp(ctx, 6);
-            overlay.addView(msg, mp);
+            overlay.addView(msg, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
             LinearLayout btnRow = new LinearLayout(ctx);
             btnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1330,7 +1341,7 @@ public final class Dnd17Hooks {
                     deleteDurationNewArch(tile, ctx, minutes);
                 }
             });
-            // 紧凑胶囊按钮：固定 112dp 宽，不再左右顶满面板；两枚等宽，视觉重量均衡
+            // 紧凑胶囊按钮：固定 118dp 宽，不再左右顶满面板；两枚等宽，视觉重量均衡
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(ctx, 118), dp(ctx, 40));
             blp.leftMargin = gap / 2;
             blp.rightMargin = gap / 2;
@@ -1340,12 +1351,8 @@ public final class Dnd17Hooks {
             blp2.rightMargin = gap / 2;
             btnRow.addView(del, blp2);
 
-            LinearLayout.LayoutParams brp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            brp.topMargin = dp(ctx, 20);
-            overlay.addView(btnRow, brp);
-            overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            overlay.addView(btnRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 3)));
 

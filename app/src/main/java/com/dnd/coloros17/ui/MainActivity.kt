@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -124,10 +125,54 @@ private fun ThemeModeIcon(
     }
 }
 
+/** 时间档位卡片右上角的刷新按钮：外部（磁贴）改动后手动拉一次 */
+@Composable
+private fun RefreshIconButton(onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(IrisTheme.colors.surfaceVariant)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_refresh),
+            contentDescription = "刷新档位",
+            colorFilter = ColorFilter.tint(IrisTheme.colors.contentSecondary),
+            modifier = Modifier.size(17.dp),
+        )
+    }
+}
+
+/** 说明行右侧的问号小图标，点整行或图标都会弹出完整说明 */
+@Composable
+private fun InfoBadge() {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(IrisTheme.colors.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        IrisText(
+            "?",
+            style = IrisTheme.typography.bodySmall,
+            color = IrisTheme.colors.contentSecondary,
+        )
+    }
+}
+
 private const val KEY_PRECISE = "dnd_precise_enabled"
 private const val KEY_PRESETS = "dnd_custom_presets"
 private const val KEY_SYSTEM_PRESETS = "dnd_system_presets"
 private val DEFAULT_MINUTES = listOf(60, 120, 300, 480)
+
+/** 说明卡片的完整文案：第一行只放摘要，点问号后再展示这一整段 */
+private const val INFO_TEXT =
+    "精细开：只用自定义档位（默认 1/2/5/8 小时，可加非整点时长）。\n" +
+        "精细关：只用系统原生 int 档位（默认 1/2/5/8 小时，同样可增删）。\n" +
+        "两套数据完全独立；磁贴里增删档位会写回同一组键，应用重新进入或点右上角刷新即可同步。"
 
 /** 与 SystemUI 内 hook 约定的同步通道：应用写 Settings.Global 无权限，由模块代写并立刻刷新磁贴 */
 private const val ACTION_PROXY_SAVE = "com.dnd.coloros17.action.PROXY_SAVE"
@@ -202,6 +247,7 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
     var hasRoot by remember { mutableStateOf(false) }
     var refresh by remember { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Int?>(null) }
 
     fun readMinutes(key: String): List<Int> =
@@ -292,34 +338,40 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                                     "未激活：请在 LSPosed 中启用本模块"
                                 },
                                 value = if (moduleActive) "已激活" else "未激活",
-                                showChevron = !moduleActive,
-                                onClick = { if (!moduleActive) openLsposed(context) },
+                                showChevron = true,
+                                onClick = { openLsposed(context) },
                             )
                         }
                         item {
                             IrisListItem(
                                 headline = "Root",
                                 supporting = if (hasRoot) {
-                                    "已检测到 su / KernelSU"
+                                    "已检测到 su / KernelSU，点击打开 KernelSU"
                                 } else {
-                                    "未检测到：部分设置写入需要 Root 授权"
+                                    "未检测到：部分设置写入需要 Root 授权，点击打开 KernelSU"
                                 },
                                 value = if (hasRoot) "可用" else "不可用",
+                                showChevron = true,
+                                onClick = { openKernelsu(context) },
                             )
                         }
                         item {
                             IrisListItem(
                                 headline = "作用域",
-                                supporting = "需勾选「系统界面 / SystemUI」，否则免打扰面板不会生效",
+                                supporting = "需勾选「系统界面 / SystemUI」，点击打开 LSPosed",
                                 value = if (moduleActive) "已包含" else "待检查",
                                 showChevron = true,
-                                onClick = { openAppDetails(context) },
+                                onClick = { openLsposed(context) },
                             )
                         }
                     }
 
                     // 单张卡片：精细开关 + 当前模式的档位列表 + 新增 / 恢复默认
-                    IrisSectionHeader("时间档位", topPadding = 24.dp)
+                    IrisSectionHeader(
+                        "时间档位",
+                        topPadding = 24.dp,
+                        trailing = { RefreshIconButton { reload() } },
+                    )
 
                     IrisGroupedList {
                         item {
@@ -383,9 +435,9 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         item {
                             IrisListItem(
                                 headline = "两种模式、两套数据",
-                                supporting = "精细开：只用自定义档位（默认 1/2/5/8 小时，可加非整点时长）。" +
-                                    "精细关：只用系统原生 int 档位（同样可增删）。" +
-                                    "两套数据完全独立，磁贴与应用双向同步。",
+                                supporting = "点右侧问号查看完整说明",
+                                trailing = { InfoBadge() },
+                                onClick = { showInfo = true },
                             )
                         }
                         item {
@@ -398,7 +450,7 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         item {
                             IrisListItem(
                                 headline = "版本",
-                                value = "17.2.29",
+                                value = "17.2.30",
                             )
                         }
                     }
@@ -434,6 +486,18 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                 pendingDelete = null
                 Handler(Looper.getMainLooper()).postDelayed({ reload() }, 300)
             },
+        )
+    }
+
+    if (showInfo) {
+        IrisDialog(
+            visible = true,
+            onDismissRequest = { showInfo = false },
+            title = "说明",
+            message = INFO_TEXT,
+            confirmText = "知道了",
+            dismissText = null,
+            onConfirm = { showInfo = false },
         )
     }
 }
@@ -491,8 +555,24 @@ private fun AddDialog(
     )
 }
 
-/** 跳转到 LSPosed 管理器（优先新版包名，兼容旧版 Xposed Installer） */
+/** 跳转到 LSPosed 管理器（显式组件优先，兼容旧版 Xposed Installer） */
 private fun openLsposed(context: Context) {
+    // LSPosed 的管理器在部分版本里 getLaunchIntentForPackage 返回 null，
+    // 直接点名 Activity，保证点“LSPosed 模块 / 作用域”一定能进管理器
+    val components = listOf(
+        "org.lsposed.manager" to "org.lsposed.manager.ui.activity.MainActivity",
+        "de.robv.android.xposed.installer" to "de.robv.android.xposed.installer.WelcomeActivity",
+        "com.android.xposed.installer" to "com.android.xposed.installer.WelcomeActivity",
+    )
+    for ((pkg, cls) in components) {
+        try {
+            context.startActivity(
+                Intent().setClassName(pkg, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return
+        } catch (t: Throwable) {
+        }
+    }
     val candidates = listOf(
         "org.lsposed.manager",
         "de.robv.android.xposed.installer",
@@ -506,7 +586,7 @@ private fun openLsposed(context: Context) {
         }
         if (intent != null) {
             try {
-                context.startActivity(intent)
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 return
             } catch (t: Throwable) {
             }
@@ -514,6 +594,44 @@ private fun openLsposed(context: Context) {
     }
     // 都找不到时退到应用详情，让用户自行定位
     openAppDetails(context)
+}
+
+/** 跳转到 KernelSU 管理器（显式组件优先，兼容 KernelSU Next / SuKiSU） */
+private fun openKernelsu(context: Context) {
+    val components = listOf(
+        "me.weishu.kernelsu" to "me.weishu.kernelsu.ui.MainActivity",
+        "com.rifsxd.ksunext" to "com.rifsxd.ksunext.ui.MainActivity",
+        "com.sukisu.ultra" to "com.sukisu.ultra.ui.MainActivity",
+    )
+    for ((pkg, cls) in components) {
+        try {
+            context.startActivity(
+                Intent().setClassName(pkg, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            return
+        } catch (t: Throwable) {
+        }
+    }
+    val candidates = listOf(
+        "me.weishu.kernelsu",
+        "com.rifsxd.ksunext",
+        "com.sukisu.ultra",
+    )
+    for (pkg in candidates) {
+        val intent = try {
+            context.packageManager.getLaunchIntentForPackage(pkg)
+        } catch (t: Throwable) {
+            null
+        }
+        if (intent != null) {
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (t: Throwable) {
+            }
+        }
+    }
+    Toast.makeText(context, "未找到 KernelSU 管理器", Toast.LENGTH_SHORT).show()
 }
 
 /** 跳转到本应用详情页（用于设置 LSPosed 作用域 / 权限） */
