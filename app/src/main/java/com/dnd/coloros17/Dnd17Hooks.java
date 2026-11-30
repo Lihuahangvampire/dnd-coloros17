@@ -1271,52 +1271,49 @@ public final class Dnd17Hooks {
             int pad = dp(ctx, 22);
             overlay.setPadding(pad, 0, pad, 0);
 
-            // 三段等权留白：标题组 / 说明 / 按钮行在面板内容区里竖向均分，不留单侧大空档
+            // 顶部小留白后：标题左对齐（左边线对齐“免打扰”，不再往左越界），
+            // 徽标、提示语、按钮依次居中，形成上轻下稳的中轴排布
             overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-            // 标题组：大号「删除档位」在左、放大的警示徽标在右，标题占徽标左上方
-            LinearLayout headRow = new LinearLayout(ctx);
-            headRow.setOrientation(LinearLayout.HORIZONTAL);
-            headRow.setGravity(Gravity.CENTER);
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 14)));
             TextView title = new TextView(ctx);
             title.setText("删除档位");
             title.setTextColor(0xFFFFFFFF);
-            title.setTextSize(22);
+            title.setTextSize(20);
             title.setTypeface(title.getTypeface(), Typeface.BOLD);
-            title.setGravity(Gravity.CENTER_VERTICAL);
+            title.setGravity(Gravity.START);
+            overlay.addView(title, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 16)));
+
+            // 居中的圆形警示徽标：比上一版再放大，直径 70dp
             TextView badge = new TextView(ctx);
             badge.setText("!");
             badge.setTextColor(0xFFE5484D);
-            badge.setTextSize(26);
+            badge.setTextSize(34);
             badge.setTypeface(badge.getTypeface(), Typeface.BOLD);
             badge.setGravity(Gravity.CENTER);
             GradientDrawable badgeBg = new GradientDrawable();
             badgeBg.setShape(GradientDrawable.OVAL);
             badgeBg.setColor(0x24E5484D);
             badge.setBackground(badgeBg);
-            headRow.addView(title, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(ctx, 54), dp(ctx, 54));
-            badgeLp.leftMargin = dp(ctx, 12);
-            badgeLp.topMargin = dp(ctx, 8);
-            headRow.addView(badge, badgeLp);
-            overlay.addView(headRow, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(ctx, 70), dp(ctx, 70));
+            overlay.addView(badge, badgeLp);
 
             overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 18)));
 
             TextView msg = new TextView(ctx);
             msg.setText("删除「" + formatPreset(minutes) + "」？");
             msg.setTextColor(0x99FFFFFF);
-            msg.setTextSize(14);
+            msg.setTextSize(15);
             msg.setGravity(Gravity.CENTER);
             overlay.addView(msg, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 22)));
 
             LinearLayout btnRow = new LinearLayout(ctx);
             btnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1353,8 +1350,9 @@ public final class Dnd17Hooks {
 
             overlay.addView(btnRow, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            // 剩余高度全部落到按钮下方：按钮组停在偏下位置，与“更多设置”之间留出呼吸空间
             overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 3)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
             root.addView(overlay, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
