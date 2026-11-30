@@ -85,6 +85,7 @@ fun IrisDialog(
                     Modifier.padding(start = 24.dp, end = 24.dp, top = 6.dp).fillMaxWidth(),
                     style = IrisTheme.typography.bodySmall,
                     color = colors.contentSecondary,
+                    textAlign = TextAlign.Center,
                 )
             }
             if (content != null) {

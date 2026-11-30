@@ -535,8 +535,7 @@ public final class Dnd17Hooks {
                                         @Override
                                         public boolean onLongClick(View v) {
                                             Object t = lastTile;
-                                            showDeleteConfirm(t, v.getContext(), rowMinutes,
-                                                    v.getWindowToken());
+                                            showDeleteConfirm(t, v.getContext(), rowMinutes, v);
                                             return true;
                                         }
                                     });
@@ -1247,124 +1246,132 @@ public final class Dnd17Hooks {
     }
 
     /**
-     * 长按档位行 -> 与 QS 面板同材质的确认框（取消 / 删除）。
-     * 底色、圆角、模糊、按钮排版都对齐免打扰面板本身，而不是 Android 原生 AlertDialog 外观，
-     * 也不进入任何"删除图标"状态，因此不会出现多条删除标识、删除态拦截其他档位点击、残留多选等问题。
+     * 长按档位行 -> 面板内嵌确认层（取消 / 删除）。
+     * 与点击「自定义时长…」完全同一套通道：在 QS 面板自己的内容容器里铺一层透明覆盖层，
+     * 背景就是 ColorOS 面板本体的材质，不用任何自绘浮窗，因此和滚轮选择器的观感一致。
      */
     private static void showDeleteConfirm(final Object tile, final Context ctx, final int minutes,
-                                          final android.os.IBinder token) {
-        if (ctx == null || tile == null) return;
+                                          final View rowView) {
+        if (ctx == null || tile == null || rowView == null) return;
         try {
-            final Dialog d = new Dialog(ctx);
-            d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            removeInlineWheel();
+            View lv = (View) rowView.getParent();
+            View rootV = lv != null ? (View) lv.getParent() : null;
+            if (!(rootV instanceof ViewGroup)) return;
+            final ViewGroup root = (ViewGroup) rootV;
+            lastDetailRoot = root;
+            lastListView = lv;
+            if (lastListView != null) lastListView.setVisibility(View.GONE);
 
-            LinearLayout root = new LinearLayout(ctx);
-            root.setOrientation(LinearLayout.VERTICAL);
-            root.setPadding(dp(ctx, 26), dp(ctx, 22), dp(ctx, 26), dp(ctx, 10));
+            LinearLayout overlay = new LinearLayout(ctx);
+            overlay.setTag(WHEEL_OVERLAY_TAG);
+            overlay.setOrientation(LinearLayout.VERTICAL);
+            overlay.setGravity(Gravity.CENTER_HORIZONTAL);
+            overlay.setBackgroundColor(Color.TRANSPARENT);
+            int pad = dp(ctx, 22);
+            overlay.setPadding(pad, 0, pad, 0);
 
+            // 上轻下重的弹性留白：内容组整体略高于面板内容区中线，避免“悬在半空”的松散感
+            overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.92f));
+            // 圆形警示徽标：给纯文字确认块一个视觉锚点，避免大片留白显得空
+            TextView badge = new TextView(ctx);
+            badge.setText("!");
+            badge.setTextColor(0xFFE5484D);
+            badge.setTextSize(22);
+            badge.setTypeface(badge.getTypeface(), Typeface.BOLD);
+            badge.setGravity(Gravity.CENTER);
+            GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setShape(GradientDrawable.OVAL);
+            badgeBg.setColor(0x24E5484D);
+            badge.setBackground(badgeBg);
+            LinearLayout.LayoutParams blpBadge = new LinearLayout.LayoutParams(dp(ctx, 44), dp(ctx, 44));
+            blpBadge.bottomMargin = dp(ctx, 14);
+            overlay.addView(badge, blpBadge);
             TextView title = new TextView(ctx);
             title.setText("删除档位");
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
             title.setTextColor(0xFFFFFFFF);
-            root.addView(title);
+            title.setTextSize(16);
+            title.setTypeface(title.getTypeface(), Typeface.BOLD);
+            title.setGravity(Gravity.CENTER);
+            overlay.addView(title, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             TextView msg = new TextView(ctx);
             msg.setText("删除「" + formatPreset(minutes) + "」？");
-            msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            msg.setTextColor(0xB3FFFFFF);
+            msg.setTextColor(0x99FFFFFF);
+            msg.setTextSize(13);
+            msg.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            mp.topMargin = dp(ctx, 10);
-            root.addView(msg, mp);
+            mp.topMargin = dp(ctx, 6);
+            overlay.addView(msg, mp);
 
-            LinearLayout bar = new LinearLayout(ctx);
-            bar.setOrientation(LinearLayout.HORIZONTAL);
-            bar.setGravity(Gravity.END);
-            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            barLp.topMargin = dp(ctx, 16);
-            root.addView(bar, barLp);
+            LinearLayout btnRow = new LinearLayout(ctx);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            btnRow.setGravity(Gravity.CENTER);
+            int gap = dp(ctx, 12);
 
-            TextView cancel = panelDialogButton(ctx, "取消", 0xFF9FC3FF);
-            cancel.setOnClickListener(v -> d.dismiss());
-            bar.addView(cancel);
-
-            TextView del = panelDialogButton(ctx, "删除", 0xFFFF6B6B);
-            del.setOnClickListener(v -> {
-                d.dismiss();
-                deleteDurationNewArch(tile, ctx, minutes);
-            });
-            bar.addView(del);
-
-            d.setContentView(root);
-            d.setCanceledOnTouchOutside(true);
-            Window w = d.getWindow();
-            if (w != null) {
-                w.setBackgroundDrawable(panelDialogBackground(ctx));
-                w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-                WindowManager.LayoutParams lp = w.getAttributes();
-                lp.dimAmount = 0.35f;
-                w.setAttributes(lp);
-                if (Build.VERSION.SDK_INT >= 31) {
-                    try {
-                        w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                        w.setBackgroundBlurRadius(dp(ctx, 120));
-                    } catch (Throwable ignored) {
-                    }
+            TextView cancel = panelButton(ctx, "取消", 0x2EFFFFFF);
+            cancel.setTextSize(14);
+            cancel.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    removeInlineWheel();
                 }
-            }
-            attachToken(d, token);
-            setOverlay(d);
-            d.show();
-            Window sw = d.getWindow();
-            if (sw != null) {
-                int width = (int) (ctx.getResources().getDisplayMetrics().widthPixels * 0.86f);
-                sw.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
-            }
-            XposedBridge.log("DNDCustom: delete dialog(panel material) " + minutes + "min");
+            });
+            TextView del = panelButton(ctx, "删除", 0xFFE5484D);
+            del.setTextSize(14);
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    // 先恢复列表可见，再改数组/notify：GONE 状态下改 itemCount 会留下坏布局
+                    removeInlineWheel();
+                    deleteDurationNewArch(tile, ctx, minutes);
+                }
+            });
+            // 紧凑胶囊按钮：固定 112dp 宽，不再左右顶满面板；两枚等宽，视觉重量均衡
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(ctx, 118), dp(ctx, 40));
+            blp.leftMargin = gap / 2;
+            blp.rightMargin = gap / 2;
+            btnRow.addView(cancel, blp);
+            LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(dp(ctx, 118), dp(ctx, 40));
+            blp2.leftMargin = gap / 2;
+            blp2.rightMargin = gap / 2;
+            btnRow.addView(del, blp2);
+
+            LinearLayout.LayoutParams brp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            brp.topMargin = dp(ctx, 20);
+            overlay.addView(btnRow, brp);
+            overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 3)));
+
+            root.addView(overlay, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            XposedBridge.log("DNDCustom: delete confirm overlay " + minutes + "min");
         } catch (Throwable t) {
             XposedBridge.log("DNDCustom: showDeleteConfirm err " + t);
         }
     }
 
-    /** 与 QS 面板同材质的对话框底：深色近不透明 + 28dp 圆角 + 极细高光描边 */
-    private static Drawable panelDialogBackground(Context ctx) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF1B1B1F);
-        bg.setCornerRadius(dp(ctx, 28));
-        bg.setStroke(Math.max(1, dp(ctx, 1)), 0x26FFFFFF);
-        return bg;
-    }
-
-    /** 面板风格文字按钮：无底、圆角水波纹、强调色文字 */
-    private static TextView panelDialogButton(Context ctx, String text, int color) {
-        TextView b = new TextView(ctx);
-        b.setText(text);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        b.setTextColor(color);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(ctx, 18), dp(ctx, 9), dp(ctx, 18), dp(ctx, 9));
-        GradientDrawable mask = new GradientDrawable();
-        mask.setCornerRadius(dp(ctx, 18));
-        mask.setColor(0xFFFFFFFF);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null, mask));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(ctx, 8);
-        b.setLayoutParams(lp);
-        return b;
-    }
-
-    /** 一键恢复系统默认档位（1/2/5/8 小时）：只重置当前模式那一套数据，另一套保持不动 */
+    /** 一键"恢复系统默认时间"：把 1/2/5/8 小时**加进**当前列表，已有档位原样保留 */
     private static void restoreSystemDefaults(Object tile) {
         try {
             Context c0 = tile != null
                     ? (Context) XposedHelpers.getObjectField(tile, "mContext") : null;
-            List<Integer> def = new ArrayList<>();
-            for (int m : DEFAULT_PRESET_MINUTES) def.add(m);
-            if (c0 != null && preciseEnabled(c0)) savePresets(c0, def);
-            else if (c0 != null) saveSystemPresets(c0, def);
+            if (c0 != null) {
+                List<Integer> cur = new ArrayList<>(preciseEnabled(c0)
+                        ? presetsList(c0) : systemPresetsList(c0));
+                for (int m : DEFAULT_PRESET_MINUTES) {
+                    if (!cur.contains(m)) cur.add(m);
+                }
+                Collections.sort(cur);
+                if (preciseEnabled(c0)) savePresets(c0, cur);
+                else saveSystemPresets(c0, cur);
+            }
             synchronized (currentDurations) {
                 currentDurations.clear();
                 currentDurations.addAll(Arrays.asList(1, 2, 5, 8));
@@ -1825,7 +1832,34 @@ public final class Dnd17Hooks {
             int m = dp(ctx, 8);
             btnRow.setMinimumHeight(dp(ctx, 46));
 
-            TextView confirm = panelButton(ctx, "确认", 0xFF3370FF);
+            final TextView confirm = panelButton(ctx, "添加", 0xFF3370FF);
+            // 实时校验：与应用内"新增档位"一致 —— 重复/为 0/超上限时按钮置灰并提示
+            final Runnable validate = new Runnable() {
+                @Override
+                public void run() {
+                    int minutes = hourRoller.getValue() * 60 + minuteRoller.getValue();
+                    String err = null;
+                    if (minutes <= 0) {
+                        err = "时长不能为 0";
+                    } else if (presetsList(ctx).contains(minutes)) {
+                        err = "该时长已存在";
+                    } else if (presetsList(ctx).size() >= presetMax(ctx)) {
+                        err = "档位数量已到上限（" + presetMax(ctx) + "）";
+                    }
+                    setPanelButtonEnabled(confirm, err == null);
+                    if (err != null) {
+                        summary.setText(err);
+                        summary.setVisibility(View.VISIBLE);
+                        summary.setAlpha(1f);
+                    } else {
+                        summary.setVisibility(View.INVISIBLE);
+                    }
+                }
+            };
+            hourRoller.onChanged = validate;
+            minuteRoller.onChanged = validate;
+            validate.run();
+
             confirm.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View view) {
@@ -1835,27 +1869,13 @@ public final class Dnd17Hooks {
                             popSummary(summary, "时长不能为 0");
                             return;
                         }
-                        ensureDurations();
-                        boolean sysDup = false;
-                        synchronized (currentDurations) {
-                            for (Integer h : currentDurations) {
-                                if (h * 60 == minutes) {
-                                    sysDup = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (sysDup) {
-                            popSummary(summary, "该时长已存在预设（" + formatPreset(minutes) + "）");
-                            return;
-                        }
                         List<Integer> presets = presetsList(ctx);
                         if (presets.contains(minutes)) {
-                            popSummary(summary, "该时长已存在预设（" + formatPreset(minutes) + "）");
+                            popSummary(summary, "该时长已存在");
                             return;
                         }
-                        if (presets.size() + currentDurations.size() >= presetMax(ctx)) {
-                            popSummary(summary, "自定义选项数量已到最大值（" + presetMax(ctx) + "）");
+                        if (presets.size() >= presetMax(ctx)) {
+                            popSummary(summary, "档位数量已到上限（" + presetMax(ctx) + "）");
                             return;
                         }
                         presets.add(minutes);
@@ -2127,6 +2147,8 @@ public final class Dnd17Hooks {
         private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private ValueAnimator anim;
         private final float density;
+        // 值变化回调：用于新增档位时实时查重、置灰确认按钮
+        Runnable onChanged;
 
         // 性能缓存：两位补零文本 00~99 与粗/常规字型（避免 onDraw 每帧 String.format/Typeface.create）
         private static final String[] PAD_TEXTS = new String[100];
@@ -2186,6 +2208,7 @@ public final class Dnd17Hooks {
                             }
                             offset = 0f;
                             invalidate();
+                            notifyChanged();
                         }
                     }
                     snapBack();
@@ -2211,9 +2234,17 @@ public final class Dnd17Hooks {
                     value = wrap(target);
                     offset = 0f;
                     invalidate();
+                    notifyChanged();
                 }
             });
             anim.start();
+        }
+
+        private void notifyChanged() {
+            try {
+                if (onChanged != null) onChanged.run();
+            } catch (Throwable ignored) {
+            }
         }
 
         @Override
@@ -2270,6 +2301,19 @@ public final class Dnd17Hooks {
         bg.setCornerRadius(dp(ctx, 22));
         b.setBackground(bg);
         return b;
+    }
+
+    /** 面板按钮的可用/置灰态：颜色与透明度一起变，贴着应用内"添加"按钮的禁用观感 */
+    private static void setPanelButtonEnabled(TextView b, boolean enabled) {
+        b.setEnabled(enabled);
+        b.setAlpha(enabled ? 1f : 0.45f);
+        try {
+            Drawable d = b.getBackground();
+            if (d instanceof GradientDrawable) {
+                ((GradientDrawable) d).setColor(enabled ? 0xFF3370FF : 0x33FFFFFF);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     // ---------- 改进4：预设档位（Settings.Global 存储 + 长按删除确认） ----------

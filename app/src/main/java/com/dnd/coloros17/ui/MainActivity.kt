@@ -318,16 +318,17 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         }
                     }
 
+                    // 单张卡片：精细开关 + 当前模式的档位列表 + 新增 / 恢复默认
+                    IrisSectionHeader("时间档位", topPadding = 24.dp)
+
                     IrisGroupedList {
                         item {
                             IrisListItem(
                                 headline = "精细时间档位",
                                 supporting = if (precise) {
-                                    "磁贴只用自定义档位（默认 1/2/5/8 小时，可加非整点时长）；" +
-                                        "长按可删，应用内一键恢复"
+                                    "磁贴只用自定义档位（默认 1/2/5/8 小时，可加非整点时长）"
                                 } else {
-                                    "磁贴只用系统原生档位（默认 1/2/5/8 小时，可增删）；" +
-                                        "长按可删，应用内一键恢复"
+                                    "磁贴只用系统原生档位（默认 1/2/5/8 小时，可增删）"
                                 },
                                 trailing = {
                                     IrisSwitch(checked = precise, onCheckedChange = { on ->
@@ -339,15 +340,6 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                                 },
                             )
                         }
-                    }
-
-                    // 只保留一张档位卡片：内容跟随精细开关切换（系统原生档位 / 自定义档位）
-                    IrisSectionHeader(
-                        if (precise) "自定义档位" else "系统原生档位",
-                        topPadding = 24.dp,
-                    )
-
-                    IrisGroupedList {
                         activePresets.forEach { minutes ->
                             item {
                                 IrisListItem(
@@ -375,11 +367,7 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         item {
                             IrisListItem(
                                 headline = "恢复系统默认时间",
-                                supporting = if (precise) {
-                                    "把自定义档位重置为 1 / 2 / 5 / 8 小时"
-                                } else {
-                                    "把系统原生档位重置为 1 / 2 / 5 / 8 小时"
-                                },
+                                supporting = "把 1 / 2 / 5 / 8 小时加进列表，已有档位保留",
                                 showChevron = true,
                                 onClick = {
                                     requestRestoreSystem(context)
@@ -410,7 +398,7 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         item {
                             IrisListItem(
                                 headline = "版本",
-                                value = "17.2.28",
+                                value = "17.2.29",
                             )
                         }
                     }
@@ -479,7 +467,7 @@ private fun AddDialog(
         content = {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.spacedBy(48.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
