@@ -7,8 +7,8 @@ android {
 
     defaultConfig {
         applicationId = "com.dnd.coloros17"
-        versionCode = 17022
-        versionName = "17.2.2"
+        versionCode = 17029
+        versionName = "17.2.9"
     }
 
     buildTypes {
@@ -35,5 +35,12 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
 }
+
+
+
+
+
+
+
 
 

@@ -420,7 +420,11 @@ public final class Dnd17Hooks {
                                     Object bv = XposedHelpers.getObjectField(param.args[0], "itemView");
                                     if (bv instanceof View) {
                                         View iv = (View) bv;
-                                        XposedHelpers.callMethod(iv, "setBackgroundAnimationEnabled", true);
+                                        // 只有 ListSelectedItemLayout 这类行容器才有这个方法，
+                                        // Header 等 LinearLayout 行没有，避免每次绑定打一条 miss 日志
+                                        if (hasMethodInHierarchy(iv.getClass(), "setBackgroundAnimationEnabled")) {
+                                            XposedHelpers.callMethod(iv, "setBackgroundAnimationEnabled", true);
+                                        }
                                         iv.setAlpha(1f);
                                     }
                                 } catch (Throwable ignored) {
@@ -1167,6 +1171,37 @@ public final class Dnd17Hooks {
                     // 保持开启（conditionId 为空）与自动规则（如睡眠）都解析不到结束时间，按未选中处理。
                     long end = countdownEndMillis(cfg);
                     manualCountdown = end > System.currentTimeMillis();
+                    if (manualCountdown) {
+                        // 倒计时在跑：把"选中"对齐到与剩余时长匹配的档位。
+                        // 匹配不到（预设刚被删掉、或时长被别的地方改过）就按未选中处理，
+                        // 否则圆点会停在某个其实并不对应的档位上。
+                        long remain = (long) Math.ceil((end - System.currentTimeMillis()) / 60000.0);
+                        List<Integer> all = sortedAllMinutes(c);
+                        int match = -1;
+                        for (int i = 0; i < all.size(); i++) {
+                            if (Math.abs(all.get(i) - remain) <= 1) {
+                                match = i;
+                                break;
+                            }
+                        }
+                        if (match >= 0) {
+                            sPickedMinutes = all.get(match);
+                            int want = match + 1;
+                            int selNow = 0;
+                            try {
+                                selNow = Settings.Secure.getInt(c.getContentResolver(),
+                                        "zen_mode_duration_selected", 0);
+                            } catch (Throwable ignored) {
+                            }
+                            if (selNow != want) {
+                                // 只改记账，不在这里 notify：本方法跑在 handleUpdateState 里，
+                                // 在这里触发重绑会把正在进行的这次状态刷新打断，副标题会丢。
+                                writeSelectedIndex(c, tile, all.get(match));
+                            }
+                            return;
+                        }
+                        manualCountdown = false;
+                    }
                 }
             }
             if (manualCountdown) return;
@@ -1285,14 +1320,19 @@ public final class Dnd17Hooks {
             int d = before.indexOf(minutes);
             if (d < 0) return;
             // 删掉的正是当前记得的选中项：清记账，避免圆点在后续行上"顺移"
-            if (minutes == sPickedMinutes) sPickedMinutes = -1;
+            boolean deletingPicked = (minutes == sPickedMinutes);
+            if (deletingPicked) sPickedMinutes = -1;
             int sel = 0;
             try {
                 sel = Settings.Secure.getInt(ctx.getContentResolver(), "zen_mode_duration_selected", 0);
             } catch (Throwable ignored) {
             }
             int newSel = sel;
-            if (sel > 0) {
+            if (deletingPicked) {
+                // 删的就是正在跑的那个时长：没有合适的邻居可"继承"，直接回到无档位选中，
+                // 否则界面会显示另一个档位已选中、而倒计时其实还是被删掉的那个时长。
+                newSel = 0;
+            } else if (sel > 0) {
                 if (sel == d + 1) newSel = 0;
                 else if (sel > d + 1) newSel = sel - 1;
             }
@@ -1518,6 +1558,9 @@ public final class Dnd17Hooks {
                         removeInlineWheel();
                         applyDurationsNewArch(tile);
                         applyCountdown(tile, minutes);
+                        // 记账要连系统键一起写：否则 zen_mode_duration_selected 还停在上一次的
+                        // 下标上，之后删除这个档位时会按旧下标做迁移，圆点会落到错的档位。
+                        writeSelectedIndex(ctx, tile, minutes);
                     } catch (Throwable t) {
                         XposedBridge.log("DNDCustom: inline wheel confirm err " + t);
                     } finally {
@@ -2260,15 +2303,48 @@ public final class Dnd17Hooks {
     }
 
     /** 从 ZenModeConfig 解析 countdown 结束毫秒（<=0 表示无倒计时） */
-    private static long countdownEndMillis(Object config) {        try {
+    private static long countdownEndMillis(Object config) {
+        try {
             if (config == null) return -1L;
             Object rule = XposedHelpers.getObjectField(config, "manualRule");
             if (rule == null) return -1L;
-            Uri uri = (Uri) XposedHelpers.getObjectField(rule, "conditionId");
+            Uri uri = null;
+            try {
+                Object cid = XposedHelpers.getObjectField(rule, "conditionId");
+                if (cid instanceof Uri) uri = (Uri) cid;
+            } catch (Throwable ignored) {
+            }
+            if (uri == null) {
+                // 有些快照里 conditionId 为空，真正的 id 只挂在 condition 上
+                try {
+                    Object cond = XposedHelpers.getObjectField(rule, "condition");
+                    if (cond != null) {
+                        Object id = XposedHelpers.getObjectField(cond, "id");
+                        if (id instanceof Uri) uri = (Uri) id;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             if (uri == null) return -1L;
-            Class<?> zmc = Class.forName("android.service.notification.ZenModeConfig");
-            Method m = zmc.getMethod("tryParseCountdownConditionId", Uri.class);
-            return (Long) m.invoke(null, uri);
+            try {
+                Class<?> zmc = Class.forName("android.service.notification.ZenModeConfig");
+                Method m = zmc.getMethod("tryParseCountdownConditionId", Uri.class);
+                long v = (Long) m.invoke(null, uri);
+                if (v > 0) return v;
+            } catch (Throwable ignored) {
+            }
+            // 兜底：直接读 URI 里的毫秒数（.../countdown/<end>/alarm/false）
+            String s = uri.toString();
+            int i = s.indexOf("/countdown/");
+            if (i < 0) return -1L;
+            String rest = s.substring(i + "/countdown/".length());
+            int slash = rest.indexOf('/');
+            if (slash > 0) rest = rest.substring(0, slash);
+            try {
+                return Long.parseLong(rest);
+            } catch (Throwable ignored) {
+                return -1L;
+            }
         } catch (Throwable t) {
             return -1L;
         }
@@ -2314,6 +2390,25 @@ public final class Dnd17Hooks {
             XposedBridge.log("DNDCustom: custom countdown " + minutes + "min -> " + uri);
         } catch (Throwable t) {
             XposedBridge.log("DNDCustom: applyCountdown err " + t);
+        }
+    }
+
+    /** 把"当前选中"同步到系统键（1 基下标，0 = 无档位），供后续删除迁移使用。 */
+    private static void writeSelectedIndex(Context ctx, Object tile, int minutes) {
+        try {
+            List<Integer> all = sortedAllMinutes(ctx);
+            int idx = all.indexOf(minutes);
+            if (idx < 0) return;
+            int userId = 0;
+            try {
+                Object sui = XposedHelpers.getObjectField(tile, "mSelectedUserInteractor");
+                userId = (Integer) XposedHelpers.callMethod(sui, "getSelectedUserId");
+            } catch (Throwable ignored) {
+            }
+            XposedHelpers.callStaticMethod(Settings.Secure.class, "putIntForUser",
+                    ctx.getContentResolver(), "zen_mode_duration_selected", idx + 1, userId);
+        } catch (Throwable t) {
+            XposedBridge.log("DND17: writeSelectedIndex err " + t);
         }
     }
 

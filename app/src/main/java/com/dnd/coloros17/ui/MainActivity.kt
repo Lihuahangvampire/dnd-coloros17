@@ -1,17 +1,25 @@
 package com.dnd.coloros17.ui
 
+import android.content.Context
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -20,12 +28,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.dnd.coloros17.Dnd17Hooks
+import com.dnd.coloros17.R
 import dev.irisui.content.IrisGroupedList
 import dev.irisui.content.IrisListItem
 import dev.irisui.content.IrisSectionHeader
@@ -42,10 +54,69 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            IrisApp {
-                SettingsPage()
-            }
+            AppRoot()
         }
+    }
+}
+
+private const val PREFS_UI = "dnd17_ui"
+private const val KEY_THEME_MODE = "theme_mode"
+
+/** 0 = 跟随系统，1 = 浅色，2 = 深色 */
+private fun themeModeLabel(mode: Int): String = when (mode) {
+    1 -> "浅色"
+    2 -> "深色"
+    else -> "跟随系统"
+}
+
+@Composable
+private fun AppRoot() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE) }
+    var themeMode by remember { mutableStateOf(prefs.getInt(KEY_THEME_MODE, 0)) }
+
+    val darkTheme = when (themeMode) {
+        1 -> false
+        2 -> true
+        else -> isSystemInDarkTheme()
+    }
+
+    fun cycleTheme() {
+        themeMode = (themeMode + 1) % 3
+        prefs.edit().putInt(KEY_THEME_MODE, themeMode).apply()
+    }
+
+    IrisApp(darkTheme = darkTheme) {
+        SettingsPage(themeMode = themeMode, onCycleTheme = { cycleTheme() })
+    }
+}
+
+/** 标题栏右侧的主题模式图标：点一下 跟随系统 → 浅色 → 深色 → 跟随系统 */
+@Composable
+private fun ThemeModeIcon(
+    themeMode: Int,
+    onCycle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val icon = when (themeMode) {
+        1 -> R.drawable.ic_theme_light
+        2 -> R.drawable.ic_theme_dark
+        else -> R.drawable.ic_theme_auto
+    }
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(IrisTheme.colors.surfaceVariant)
+            .clickable(onClick = onCycle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(icon),
+            contentDescription = "主题模式：" + themeModeLabel(themeMode),
+            colorFilter = ColorFilter.tint(IrisTheme.colors.content),
+            modifier = Modifier.size(22.dp),
+        )
     }
 }
 
@@ -54,7 +125,7 @@ private const val KEY_PRESETS = "dnd_custom_presets"
 private const val SYSTEM_MINUTES = "60,120,300,480"
 
 @Composable
-private fun SettingsPage() {
+private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -102,7 +173,19 @@ private fun SettingsPage() {
             modifier = Modifier.fillMaxSize(),
             contentPadding = padding,
         ) {
-            item { LargeTitle() }
+            item {
+                Box(Modifier.fillMaxWidth()) {
+                    LargeTitle()
+                    // 与展开态大标题同一行：右侧 16 dp 边距，垂直方向贴着标题行居中
+                    ThemeModeIcon(
+                        themeMode = themeMode,
+                        onCycle = onCycleTheme,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 1.dp, end = 16.dp),
+                    )
+                }
+            }
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     IrisGroupedList {
@@ -170,8 +253,15 @@ private fun SettingsPage() {
                         }
                         item {
                             IrisListItem(
+                                headline = "主题模式",
+                                value = themeModeLabel(themeMode),
+                                onClick = onCycleTheme,
+                            )
+                        }
+                        item {
+                            IrisListItem(
                                 headline = "版本",
-                                value = "17.2.2",
+                                value = "17.2.9",
                             )
                         }
                     }
@@ -274,6 +364,12 @@ private fun AddDialog(
         },
     )
 }
+
+
+
+
+
+
 
 
 

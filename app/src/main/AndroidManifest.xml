@@ -3,7 +3,7 @@
 
     <application
         android:label="免打扰时长 17"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:theme="@style/Theme.Dnd17"
         android:supportsRtl="true">
 
         <activity
