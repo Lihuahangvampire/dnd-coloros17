@@ -553,7 +553,9 @@ public final class Dnd17Hooks {
                         resetRowAlpha();
                         XposedBridge.log("DNDCustom: click pos1=" + pos1
                                 + " t=" + (System.currentTimeMillis() % 100000));
-                        // 删除态下点行：点删除态行 = 删除该档位；点其他行 = 只退出删除态不误选中
+                        // 删除态下点行：先撤回删除标识，再执行本次操作。
+                        // - 点删除态行本身 = 确认删除该档位；
+                        // - 点其他行 = 撤回红叉后，照常选中该档位（不吞掉点击）。
                         if (pendingDeleteMinutes != -1) {
                             int delMinutes = -1;
                             Object delTile = null;
@@ -569,12 +571,15 @@ public final class Dnd17Hooks {
                                 }
                             } catch (Throwable ignored) {
                             }
+                            // 先撤回上一删除态（红叉还原回圆点；此时列表 VISIBLE，安全）
+                            restoreDeleteIconNow();
                             exitDeleteModeNewArch();
                             if (delMinutes > 0 && delTile != null && delCtx != null) {
                                 deleteDurationNewArch(delTile, delCtx, delMinutes);
+                                param.setResult(null);
+                                return;
                             }
-                            param.setResult(null);
-                            return;
+                            // 非删除操作：继续往下走正常选中逻辑
                         }
                         if (pos1 <= 0) {
                             // "保持开启，直到手动关闭"：清掉模块的选中记账，交回系统判定
@@ -1188,7 +1193,9 @@ public final class Dnd17Hooks {
      */
     private static void enterDeleteModeNewArch(int minutes, RadioButton check) {
         if (pendingDeleteMinutes == minutes && sDeleteCheck == check) return;
-        hideDeleteIconDirect();
+        // 长按新行前，先把上一行的红叉还原回圆点（此刻列表 VISIBLE，setButtonDrawable 安全），
+        // 保证同一时刻只有一行处于删除态，不会出现多条删除图标。
+        restoreDeleteIconNow();
         pendingDeleteMinutes = minutes;
         sDeleteCheck = check;
         if (check != null) {
@@ -1292,6 +1299,22 @@ public final class Dnd17Hooks {
      * RecyclerView 布局导致面板空白；红叉圆点的还原交给下一次 bind（正常渲染时刻）。
      */
     private static void hideDeleteIconDirect() {
+        sDeleteCheck = null;
+    }
+
+    /**
+     * 立即把当前删除态行的红叉还原回系统圆点（仅列表 VISIBLE 的稳定时刻调用：
+     * 长按换行、点行执行操作等）。关闭免打扰走 bind 还原，不经过这里。
+     */
+    private static void restoreDeleteIconNow() {
+        RadioButton rb = sDeleteCheck;
+        Drawable orig = sOrigButtonDrawable;
+        if (rb != null && orig != null) {
+            try {
+                rb.setButtonDrawable(orig);
+            } catch (Throwable ignored) {
+            }
+        }
         sDeleteCheck = null;
     }
 
