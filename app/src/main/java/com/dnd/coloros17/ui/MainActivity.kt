@@ -1,6 +1,8 @@
 package com.dnd.coloros17.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -131,6 +133,8 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
 
     var precise by remember { mutableStateOf(true) }
     var presets by remember { mutableStateOf(listOf<Int>()) }
+    var moduleActive by remember { mutableStateOf(false) }
+    var hasRoot by remember { mutableStateOf(false) }
     var refresh by remember { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Int?>(null) }
@@ -140,6 +144,17 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
             Settings.Global.getInt(context.contentResolver, KEY_PRECISE, 1) == 1
         } catch (t: Throwable) {
             true
+        }
+        // 前置条件：模块激活标志 / Root 标志都由 SystemUI 进程里的 hook 写入 Settings.Global
+        moduleActive = try {
+            Settings.Global.getInt(context.contentResolver, "dnd_custom_module_active", 0) == 1
+        } catch (t: Throwable) {
+            false
+        }
+        hasRoot = try {
+            Settings.Global.getInt(context.contentResolver, "dnd_custom_has_root", 0) == 1
+        } catch (t: Throwable) {
+            false
         }
         presets = try {
             val raw = Settings.Global.getString(context.contentResolver, KEY_PRESETS) ?: ""
@@ -188,6 +203,43 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
             }
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
+                    IrisSectionHeader("前置条件", topPadding = 0.dp)
+                    IrisGroupedList {
+                        item {
+                            IrisListItem(
+                                headline = "LSPosed 模块",
+                                supporting = if (moduleActive) {
+                                    "已激活，作用于系统界面（SystemUI）进程"
+                                } else {
+                                    "未激活：请在 LSPosed 中启用本模块"
+                                },
+                                value = if (moduleActive) "已激活" else "未激活",
+                                showChevron = !moduleActive,
+                                onClick = { if (!moduleActive) openLsposed(context) },
+                            )
+                        }
+                        item {
+                            IrisListItem(
+                                headline = "Root",
+                                supporting = if (hasRoot) {
+                                    "已检测到 su / KernelSU"
+                                } else {
+                                    "未检测到：部分设置写入需要 Root 授权"
+                                },
+                                value = if (hasRoot) "可用" else "不可用",
+                            )
+                        }
+                        item {
+                            IrisListItem(
+                                headline = "作用域",
+                                supporting = "需勾选「系统界面 / SystemUI」，否则免打扰面板不会生效",
+                                value = if (moduleActive) "已包含" else "待检查",
+                                showChevron = true,
+                                onClick = { openAppDetails(context) },
+                            )
+                        }
+                    }
+
                     IrisGroupedList {
                         item {
                             IrisListItem(
@@ -242,6 +294,21 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         }
                     }
 
+                    IrisSectionHeader("系统原生档位", topPadding = 24.dp)
+                    IrisGroupedList {
+                        SYSTEM_MINUTES.split(',')
+                            .mapNotNull { it.trim().toIntOrNull() }
+                            .forEach { minutes ->
+                                item {
+                                    IrisListItem(
+                                        headline = Dnd17Hooks.formatPreset(minutes),
+                                        value = "系统原生",
+                                        supporting = "不可在此删除；关闭“精细时间档位”后仍保留",
+                                    )
+                                }
+                            }
+                    }
+
                     IrisSectionHeader("说明", topPadding = 24.dp)
                     IrisGroupedList {
                         item {
@@ -261,7 +328,7 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         item {
                             IrisListItem(
                                 headline = "版本",
-                                value = "17.2.23",
+                                value = "17.2.24",
                             )
                         }
                     }
@@ -363,6 +430,43 @@ private fun AddDialog(
             }
         },
     )
+}
+
+/** 跳转到 LSPosed 管理器（优先新版包名，兼容旧版 Xposed Installer） */
+private fun openLsposed(context: Context) {
+    val candidates = listOf(
+        "org.lsposed.manager",
+        "de.robv.android.xposed.installer",
+        "com.android.xposed.installer",
+    )
+    for (pkg in candidates) {
+        val intent = try {
+            context.packageManager.getLaunchIntentForPackage(pkg)
+        } catch (t: Throwable) {
+            null
+        }
+        if (intent != null) {
+            try {
+                context.startActivity(intent)
+                return
+            } catch (t: Throwable) {
+            }
+        }
+    }
+    // 都找不到时退到应用详情，让用户自行定位
+    openAppDetails(context)
+}
+
+/** 跳转到本应用详情页（用于设置 LSPosed 作用域 / 权限） */
+private fun openAppDetails(context: Context) {
+    try {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:" + context.packageName),
+        )
+        context.startActivity(intent)
+    } catch (t: Throwable) {
+    }
 }
 
 
