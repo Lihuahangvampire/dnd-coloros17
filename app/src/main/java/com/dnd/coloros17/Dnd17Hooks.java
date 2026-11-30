@@ -11,7 +11,9 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -142,12 +144,6 @@ public final class Dnd17Hooks {
     private static final int DELETE_HOLDER_TAG = 0x7f0a0003;
     // 磁贴一级面板内嵌"新增预设时长"滚轮的覆盖层 tag（融合面板，不跳管理界面）
     private static final int WHEEL_OVERLAY_TAG = 0x7f0a0005;
-    // 删除图标 holder 里保存"原父容器 / 原布局参数 / 原下标"的 keyed tag。
-    // 结构被包进 FrameLayout 后，RecyclerView 回收复用会把残留结构带到
-    // header/保持开启/自定义入口等不参与删除的行上，导致面板测量异常。
-    private static final int RESTORE_PARENT_KEY = 0x7f0a0006;
-    private static final int RESTORE_LP_KEY = 0x7f0a0007;
-    private static final int RESTORE_INDEX_KEY = 0x7f0a0008;
     // 最近一次展示的磁贴 detail 面板根容器（点击"自定义时长…"时在其内部覆盖滚轮）
     private static volatile ViewGroup lastDetailRoot = null;
     // 内嵌滚轮时被临时隐藏的时长列表（LinearLayout 占位：列表 GONE 后滚轮覆盖层才能占满）
@@ -172,9 +168,13 @@ public final class Dnd17Hooks {
     private static final long REBIND_DELAY_MS = 260L;
     private static final Handler sRebindHandler = new Handler(Looper.getMainLooper());
     private static volatile boolean sRebindScheduled = false;
-    // 当前删除态的图标视图：直接改可见性进出删除态，不再 notifyDataSetChanged 全量重绑。
-    // 重绑会在长按手势过程中打断按压态（白色按压背景在行间依次闪一下）。
-    private static volatile DeleteIconView sDeleteIcon = null;
+    // 删除态所在行的 RadioButton：长按时把圆点临时换成红叉。
+    // 不包装、不换父容器，避免滚动后结构改动导致面板空白。
+    private static volatile RadioButton sDeleteCheck = null;
+    // 系统原生圆点 drawable 缓存：长按时记录，bind 时恢复被替换成红叉的行。
+    // 不在"退出删除态"时恢复——zen 关闭瞬间列表处于 VISIBLE→GONE 过渡，
+    // 此时 setButtonDrawable 会打断 RecyclerView 布局，导致再呼面板一片空白。
+    private static volatile Drawable sOrigButtonDrawable = null;
     // ColorOS 17（RecyclerView 新架构）标志：一旦命中，ColorOS 16 的 ListView 通道整体让路，
     // 两套 hook / 状态互不进入对方的执行路径。
     private static volatile boolean sNewArch = false;
@@ -419,18 +419,6 @@ public final class Dnd17Hooks {
                                 } catch (Throwable ignored) {
                                 }
                                 if (!preciseEnabled(rowCtx)) return;
-                                // ★ 复用行结构恢复：删除态把 RadioButton 包进了 FrameLayout，
-                                // 该 holder 被 RecyclerView 复用给 header/保持开启/自定义入口等
-                                // 不参与删除的行时，残留结构会让面板测量/渲染异常（关再开一片空白）。
-                                // bind 先恢复原生结构，参与删除的行随后会按需重包。
-                                try {
-                                    Object h0 = param.args[0];
-                                    Object c0 = XposedHelpers.getObjectField(h0, "mCheckedTextView");
-                                    if (c0 instanceof RadioButton) {
-                                        restoreCheckStructure((RadioButton) c0);
-                                    }
-                                } catch (Throwable ignored) {
-                                }
                                 // 恢复系统原生按压高亮（COUIStateEffectDrawable）。
                                 // 白闪的真正成因是：抬手后系统整表重绑，正在淡出的高亮跟被复用的
                                 // View 一起跑到上一个下标。解决办法不是关掉高亮，而是让重绑等
@@ -505,30 +493,31 @@ public final class Dnd17Hooks {
                                         }
                                         want = sel == idx + 1;
                                     }
-                                    ((RadioButton) checkObj).setChecked(want);
+                                    RadioButton rbNorm = (RadioButton) checkObj;
+                                    rbNorm.setChecked(want);
+                                    // 非删除态时，把被长按替换成红叉的圆点还原回系统原生 drawable。
+                                    // 这里处于正常 bind 渲染时刻，setButtonDrawable 是安全的。
+                                    Drawable origD = sOrigButtonDrawable;
+                                    if (pendingDeleteMinutes == -1 && origD != null) {
+                                        try {
+                                            Drawable cur = rbNorm.getButtonDrawable();
+                                            if (cur != origD) {
+                                                rbNorm.setButtonDrawable(origD);
+                                            }
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
                                 }
-                                // 长按进入删除态。关键：非删除态保持系统原生行结构（不包装
-                                // RadioButton），只有长按现场才包装。否则每次 bind（含滚动到底
-                                // 绑定的 22:30 等行）都改动结构，关闭免打扰再重开面板会一片空白。
+                                // 长按进入删除态：只临时替换圆点 drawable，不改行结构、不 notify。
                                 Object itemViewObj = XposedHelpers.getObjectField(holder, "itemView");
                                 if (itemViewObj instanceof View && checkObj instanceof RadioButton) {
                                     final View itemView = (View) itemViewObj;
                                     final RadioButton checkRb = (RadioButton) checkObj;
-                                    Object tileObj = null;
-                                    try {
-                                        tileObj = XposedHelpers.getObjectField(param.thisObject, "this$0");
-                                    } catch (Throwable ignored) {
-                                    }
-                                    if (tileObj == null) return;
-                                    final Object fTile = tileObj;
-                                    final Context fCtx = (Context) XposedHelpers.getObjectField(fTile, "mContext");
                                     itemView.setOnLongClickListener(new View.OnLongClickListener() {
                                         @Override
                                         public boolean onLongClick(View v) {
-                                            // 长按现场包装 + 进入删除态，不 notify，不打断按压态
-                                            DeleteIconView icon = wrapCheckWithDeleteNewArch(
-                                                    itemView, fTile, fCtx, checkRb, minutes);
-                                            enterDeleteModeNewArch(minutes, icon);
+                                            // 长按把圆点临时换成红叉进入删除态，不改行结构、不 notify
+                                            enterDeleteModeNewArch(minutes, checkRb);
                                             return true;
                                         }
                                     });
@@ -564,9 +553,26 @@ public final class Dnd17Hooks {
                         resetRowAlpha();
                         XposedBridge.log("DNDCustom: click pos1=" + pos1
                                 + " t=" + (System.currentTimeMillis() % 100000));
-                        // 删除态下点任意行：只退出删除态，不误选中
+                        // 删除态下点行：点删除态行 = 删除该档位；点其他行 = 只退出删除态不误选中
                         if (pendingDeleteMinutes != -1) {
+                            int delMinutes = -1;
+                            Object delTile = null;
+                            Context delCtx = null;
+                            try {
+                                Object adp = XposedHelpers.getObjectField(param.thisObject, "f$0");
+                                delTile = XposedHelpers.getObjectField(adp, "this$0");
+                                delCtx = (Context) XposedHelpers.getObjectField(delTile, "mContext");
+                                List<Integer> allDel = sAllMinutes;
+                                if (allDel != null && pos1 >= 1 && pos1 <= allDel.size()) {
+                                    int dm = allDel.get(pos1 - 1);
+                                    if (dm == pendingDeleteMinutes) delMinutes = dm;
+                                }
+                            } catch (Throwable ignored) {
+                            }
                             exitDeleteModeNewArch();
+                            if (delMinutes > 0 && delTile != null && delCtx != null) {
+                                deleteDurationNewArch(delTile, delCtx, delMinutes);
+                            }
                             param.setResult(null);
                             return;
                         }
@@ -806,7 +812,7 @@ public final class Dnd17Hooks {
                 XposedBridge.log("DND17: precise off -> stock " + Arrays.toString(stock));
                 return;
             }
-            // 末尾多留一个槽位给"自定义时长…"入口行（占位值，真实语义由 bind/click hook 处理）
+            // 混排列表 + 末尾"自定义时长…"入口占位槽（入口行由 bind 接管渲染为入口样式）
             int[] want = new int[all.size() + 1];
             for (int i = 0; i < all.size(); i++) {
                 int m = all.get(i);
@@ -814,7 +820,7 @@ public final class Dnd17Hooks {
                         ? Math.max(1, m / 60)
                         : Math.max(1, Math.round(m / 60f));
             }
-            want[all.size()] = 1;
+            want[all.size()] = 1; // 入口占位：撑起"自定义时长…"行
             sAllMinutes = new ArrayList<>(all);
             Object cur = XposedHelpers.getObjectField(tile, "mZenModeDurationTime");
             if (cur instanceof int[] && Arrays.equals((int[]) cur, want)) return;
@@ -1110,23 +1116,106 @@ public final class Dnd17Hooks {
         }
     }
 
+    /**
+     * 删除态红叉 Drawable：直接替换 RadioButton 的 buttonDrawable，不改行结构。
+     * 与 DeleteIconView 视觉一致（红底白叉），但作为 drawable 原地替换圆点，
+     * 从而彻底避免"包装/拆装父容器"带来的 RecyclerView 测量异常。
+     */
+    private static class RedCrossDrawable extends Drawable {
+        private final Paint circlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint crossPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int size;
+        private int alpha = 255;
+
+        RedCrossDrawable(Context c, int size) {
+            this.size = size;
+            circlePaint.setColor(0xFFE53935);
+            crossPaint.setColor(0xFFFFFFFF);
+            crossPaint.setStrokeWidth(Math.max(1.5f, c.getResources().getDisplayMetrics().density * 2f));
+            crossPaint.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            circlePaint.setAlpha(alpha);
+            crossPaint.setAlpha(alpha);
+            float cx = b.exactCenterX(), cy = b.exactCenterY();
+            float r = Math.min(b.width(), b.height()) / 2f - 1f;
+            if (r <= 0) return;
+            canvas.drawCircle(cx, cy, r, circlePaint);
+            float len = r * 0.55f;
+            canvas.drawLine(cx - len, cy - len, cx + len, cy + len, crossPaint);
+            canvas.drawLine(cx - len, cy + len, cx + len, cy - len, crossPaint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            this.alpha = alpha;
+            invalidateSelf();
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            circlePaint.setColorFilter(colorFilter);
+            crossPaint.setColorFilter(colorFilter);
+            invalidateSelf();
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.OPAQUE;
+        }
+
+        @Override
+        public int getIntrinsicWidth() {
+            return size;
+        }
+
+        @Override
+        public int getIntrinsicHeight() {
+            return size;
+        }
+    }
+
     // ---------- 新架构（RecyclerView）行级长按删除 + 选中索引迁移 ----------
 
     /**
-     * 进入删除态（新架构）：只把目标行图标切成可见，不通知 Adapter。
-     * 长按发生在手势期间，任何全量重绑都会打断按压态，视觉上是白底在行间闪。
+     * 进入删除态（新架构）：把目标行 RadioButton 的圆点临时换成红叉，不改行结构、不通知 Adapter。
+     * 长按发生在手势期间，任何全量重绑都会打断按压态，视觉上是白底在行间闪；
+     * 任何"包装/拆装父容器"的结构改动都会让滚动后回收复用异常（关再开面板一片空白）。
      */
-    private static void enterDeleteModeNewArch(int minutes, DeleteIconView icon) {
-        if (pendingDeleteMinutes == minutes
-                && (icon == null || icon.getVisibility() == View.VISIBLE)) return;
+    private static void enterDeleteModeNewArch(int minutes, RadioButton check) {
+        if (pendingDeleteMinutes == minutes && sDeleteCheck == check) return;
         hideDeleteIconDirect();
         pendingDeleteMinutes = minutes;
-        sDeleteIcon = icon;
-        if (icon != null) icon.setVisibility(View.VISIBLE);
+        sDeleteCheck = check;
+        if (check != null) {
+            try {
+                Context cc = check.getContext();
+                Drawable orig = check.getButtonDrawable();
+                if (orig != null && !(orig instanceof RedCrossDrawable)) {
+                    sOrigButtonDrawable = orig;
+                }
+                int size = 0;
+                if (orig != null) {
+                    Rect b = orig.getBounds();
+                    if (b != null && b.width() > 8 && b.width() < 96) {
+                        size = b.width() - dp(cc, 2);
+                    } else if (orig.getIntrinsicWidth() > 8 && orig.getIntrinsicWidth() < 96) {
+                        size = orig.getIntrinsicWidth() - dp(cc, 2);
+                    }
+                }
+                if (size <= 0) size = dp(cc, 24);
+                check.setButtonDrawable(new RedCrossDrawable(cc, size));
+            } catch (Throwable ignored) {
+            }
+        }
         XposedBridge.log("DNDCustom: enter delete mode " + minutes + "min");
     }
 
-    /** 退出删除态（新架构）：只收起当前图标，不动 Adapter */
+    /** 退出删除态（新架构）：还原圆点，不动 Adapter */
     private static void exitDeleteModeNewArch() {
         pendingDeleteMinutes = -1;
         hideDeleteIconDirect();
@@ -1197,24 +1286,13 @@ public final class Dnd17Hooks {
         }
     }
 
-    /** 把当前删除图标收起（幂等），并恢复该行 RadioButton 的原生结构 */
+    /**
+     * 把当前删除态记账清空（幂等），不在此时恢复 drawable。
+     * zen 关闭瞬间列表处于 VISIBLE→GONE 过渡，此刻 setButtonDrawable 会打断
+     * RecyclerView 布局导致面板空白；红叉圆点的还原交给下一次 bind（正常渲染时刻）。
+     */
     private static void hideDeleteIconDirect() {
-        DeleteIconView i = sDeleteIcon;
-        sDeleteIcon = null;
-        if (i != null) {
-            try {
-                i.setVisibility(View.GONE);
-                // 删除态结束即恢复原生结构，避免包装残留被回收后带进下次面板
-                ViewParent hp = i.getParent();
-                if (hp instanceof FrameLayout) {
-                    FrameLayout holder = (FrameLayout) hp;
-                    if (holder.getChildCount() > 0 && holder.getChildAt(0) instanceof RadioButton) {
-                        restoreCheckStructure((RadioButton) holder.getChildAt(0));
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-        }
+        sDeleteCheck = null;
     }
 
     /**
@@ -1286,6 +1364,10 @@ public final class Dnd17Hooks {
             if (sPickedMinutes == -1 && pendingDeleteMinutes == -1 && sel == 0) return;
             sPickedMinutes = -1;
             exitDeleteModeNewArch();
+            // ★ 滚动位置不在这里归零：zen 关闭瞬间列表处于 VISIBLE→GONE 过渡，
+            // 此时对 mDndList 调 scrollToPosition(0) 会打断 RecyclerView 布局，
+            // 正是"滚动到底再回顶 + 关闭 + 点外 + 再呼面板一片空白"的根因（已二分锁定）。
+            // 空态面板内容宿主（cDV 返回的 res）由系统在展开时自行挂载，无需模块归零。
             if (sel != 0) {
                 try {
                     Object sui = XposedHelpers.getObjectField(tile, "mSelectedUserInteractor");
@@ -1314,108 +1396,6 @@ public final class Dnd17Hooks {
             });
         } catch (Throwable t) {
             XposedBridge.log("DNDCustom: syncPickWithRealityNewArch err " + t);
-        }
-    }
-
-    /**
-     * 新架构版的“勾选圈换删除图标”：把行内 RadioButton 包进同尺寸 FrameLayout，
-     * 删除态（pendingDeleteMinutes == minutes）下覆盖红底白叉图标，点击执行删除。
-     * 与旧 wrapCheckWithDelete 的差别：刷新与删除走新架构（重建 mZenModeDurationTime），
-     * 且删除前先把 zen_mode_duration_selected 迁移到新下标，保证圆点不会标错行。
-     * <p>
-     * 返回该行的删除图标实例，供长按监听直接切可见性（避免 notifyDataSetChanged 重绑）。
-     */
-    private static DeleteIconView wrapCheckWithDeleteNewArch(final View itemView, final Object tile, final Context ctx,
-                                                             final RadioButton check, final int minutes) {
-        try {
-            ViewGroup parent = (ViewGroup) check.getParent();
-            if (parent == null) return null;
-            FrameLayout holder = null;
-            if (parent instanceof FrameLayout && parent.getTag() != null
-                    && ((Integer) parent.getTag()) == DELETE_HOLDER_TAG) {
-                holder = (FrameLayout) parent;
-            }
-            if (holder == null) {
-                ViewGroup.LayoutParams lp = check.getLayoutParams();
-                int idx = parent.indexOfChild(check);
-                parent.removeView(check);
-                holder = new FrameLayout(ctx);
-                holder.setTag(DELETE_HOLDER_TAG);
-                // 记录原父容器 / 原布局参数 / 原下标，供 bind 复用行时恢复结构。
-                holder.setTag(RESTORE_PARENT_KEY, parent);
-                holder.setTag(RESTORE_LP_KEY, lp);
-                holder.setTag(RESTORE_INDEX_KEY, idx);
-                holder.setLayoutParams(lp);
-                check.setLayoutParams(new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
-                        Gravity.CENTER));
-                holder.addView(check);
-                parent.addView(holder, idx);
-            }
-            DeleteIconView icon = null;
-            if (holder.getChildCount() > 1 && holder.getChildAt(1) instanceof DeleteIconView) {
-                icon = (DeleteIconView) holder.getChildAt(1);
-            } else {
-                icon = new DeleteIconView(ctx);
-                final int[] size = {dp(ctx, 24)};
-                try {
-                    Drawable bd = check.getButtonDrawable();
-                    Rect b = bd != null ? bd.getBounds() : null;
-                    if (b != null && b.width() > 8 && b.width() < 96) {
-                        size[0] = b.width() - dp(ctx, 2);
-                    } else if (bd != null && bd.getIntrinsicWidth() > 8 && bd.getIntrinsicWidth() < 96) {
-                        size[0] = bd.getIntrinsicWidth() - dp(ctx, 2);
-                    }
-                } catch (Throwable ignored) {
-                }
-                holder.addView(icon, new FrameLayout.LayoutParams(size[0], size[0],
-                        Gravity.LEFT | Gravity.CENTER_VERTICAL));
-            }
-            final int fMin = minutes;
-            final Object fTile = tile;
-            icon.setVisibility(pendingDeleteMinutes == minutes ? View.VISIBLE : View.GONE);
-            if (pendingDeleteMinutes == minutes) sDeleteIcon = icon;
-            icon.setOnClickListener(vv -> {
-                try {
-                    exitDeleteModeNewArch();
-                    deleteDurationNewArch(fTile, ctx, fMin);
-                } catch (Throwable t) {
-                    XposedBridge.log("DNDCustom: delete icon click err " + t);
-                }
-            });
-            return icon;
-        } catch (Throwable t) {
-            XposedBridge.log("DNDCustom: wrapCheckWithDeleteNewArch err " + t);
-            return null;
-        }
-    }
-
-    /**
-     * 把被 wrapCheckWithDeleteNewArch 包进 FrameLayout 的 RadioButton 恢复回原父容器。
-     * RecyclerView 复用行时，删除态 holder 会被复用给 header/保持开启/自定义入口等
-     * 不参与删除的行；这些行不再重包，残留的 FrameLayout 会让 ListSelectedItemLayout
-     * 测量/渲染异常（表现为关闭再打开面板一片空白）。bind 时先恢复，再按行类型重包。
-     */
-    private static void restoreCheckStructure(RadioButton check) {
-        try {
-            ViewParent p = check.getParent();
-            if (!(p instanceof FrameLayout)) return;
-            FrameLayout holder = (FrameLayout) p;
-            Object tag = holder.getTag();
-            if (!(tag instanceof Integer) || ((Integer) tag).intValue() != DELETE_HOLDER_TAG) return;
-            ViewGroup originalParent = (ViewGroup) holder.getTag(RESTORE_PARENT_KEY);
-            // 仅当 holder 还挂在原父容器下才恢复；视图树已重建时贸然操作会把 check 弄丢
-            if (originalParent == null || holder.getParent() != originalParent) return;
-            ViewGroup.LayoutParams origLp = (ViewGroup.LayoutParams) holder.getTag(RESTORE_LP_KEY);
-            Object idxObj = holder.getTag(RESTORE_INDEX_KEY);
-            int idx = (idxObj instanceof Integer) ? ((Integer) idxObj).intValue() : -1;
-            if (idx < 0) return;
-            holder.removeAllViews();
-            originalParent.removeView(holder);
-            check.setLayoutParams(origLp != null ? origLp : new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            originalParent.addView(check, Math.min(idx, originalParent.getChildCount()));
-        } catch (Throwable ignored) {
         }
     }
 
