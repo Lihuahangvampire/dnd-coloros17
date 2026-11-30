@@ -1278,11 +1278,14 @@ public final class Dnd17Hooks {
             TextView title = new TextView(ctx);
             title.setText("删除档位");
             title.setTextColor(0xFFFFFFFF);
-            title.setTextSize(20);
+            title.setTextSize(18);
             title.setTypeface(title.getTypeface(), Typeface.BOLD);
             title.setGravity(Gravity.START);
-            overlay.addView(title, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            // 右移约一个字宽（12dp 视觉上≈一个汉字），左边界仍在“免打扰”右侧
+            titleLp.leftMargin = dp(ctx, 12);
+            overlay.addView(title, titleLp);
 
             overlay.addView(new View(ctx), new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 16)));

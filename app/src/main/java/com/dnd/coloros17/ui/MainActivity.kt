@@ -450,7 +450,7 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         item {
                             IrisListItem(
                                 headline = "版本",
-                                value = "17.2.31",
+                                value = "17.2.33",
                             )
                         }
                     }
