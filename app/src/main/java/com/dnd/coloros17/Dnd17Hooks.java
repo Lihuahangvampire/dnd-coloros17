@@ -2,6 +2,7 @@ package com.dnd.coloros17;
 
 import android.animation.ValueAnimator;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -9,6 +10,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -23,15 +25,19 @@ import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -57,10 +63,14 @@ public final class Dnd17Hooks {
     private static final int CUSTOM_TILE_KEY = 0x7f0a0001;
     // 行内标记该行对应的分钟数：-1 表示"自定义时长…"入口行，>0 表示预设档位（分钟）
     private static final int CUSTOM_MIN_KEY = 0x7f0a0002;
-    // 用户预设档位（分钟，逗号分隔）存储键
+    // 精细模式的自定义档位（分钟，逗号分隔）；未写入过时默认等于系统原生 1/2/5/8 小时
     private static final String KEY_PRESETS = "dnd_custom_presets";
+    // 系统模式的档位（分钟，逗号分隔）；未写入过时默认 1/2/5/8 小时，可在应用内增删
+    private static final String KEY_SYSTEM_PRESETS = "dnd_system_presets";
     // 精细时间总开关（1 = 精细，0 = 纯系统原生）
     private static final String KEY_PRECISE = "dnd_precise_enabled";
+    // 两套默认档位（分钟）：系统模式 / 精细模式各自独立，默认值相同
+    private static final int[] DEFAULT_PRESET_MINUTES = {60, 120, 300, 480};
     // 管理面板（普通应用进程）无写 Settings.Global 权限：通过广播交由 SystemUI（hook 进程）代理写入，
     // 顺带立刻刷新磁贴面板列表，实现"应用 <-> 磁贴"双向同步
     private static final String ACTION_PROXY_SAVE = "com.dnd.coloros17" + ".action.PROXY_SAVE";
@@ -68,6 +78,7 @@ public final class Dnd17Hooks {
     private static final String EXTRA_OP = "op";
     private static final String EXTRA_PRECISE = "precise";
     private static final String OP_PRESETS = "presets";
+    private static final String OP_SYSTEM_PRESETS = "system_presets";
     private static final String OP_PRECISE = "precise";
     private static final String OP_RESTORE = "restore";
     private static volatile boolean proxyReceiverReady = false;
@@ -225,33 +236,15 @@ public final class Dnd17Hooks {
         return false;
     }
 
-    /** 系统原生档位（毫秒口径为分钟）：精细模式下的固定前缀，不可删除 */
-    private static final int[] SYSTEM_NATIVE_MINUTES = {60, 120, 300, 480};
-
     /**
-     * 档位列表组装（两种模式各用一套数据源，互不混排）：
-     * - 精细关闭（系统模式）：只用系统原生 int 数组对应的档位（currentDurations，可删、可一键恢复）
-     * - 精细开启（精细模式）：系统原生 4 档作前缀 + 自定义档位（独立存储 dnd_custom_presets）升序后缀
+     * 档位列表组装：两种模式各用一套独立数据源，绝不混排。
+     * - 精细关闭（系统模式）：只用 dnd_system_presets（默认 1/2/5/8 小时），可增删、可一键恢复
+     * - 精细开启（精细模式）：只用 dnd_custom_presets（默认同为 1/2/5/8 小时），不再拼系统 4 档前缀
      */
     private static List<Integer> sortedAllMinutes(Context ctx) {
         ensureDurations();
-        List<Integer> all = new ArrayList<>();
-        if (!preciseEnabled(ctx)) {
-            synchronized (currentDurations) {
-                for (int h : currentDurations) all.add(h * 60);
-            }
-            return all;
-        }
-        for (int m : SYSTEM_NATIVE_MINUTES) all.add(m);
-        List<Integer> presets = presetsList(ctx);
-        if (presets != null) {
-            List<Integer> p = new ArrayList<>(presets);
-            Collections.sort(p);
-            for (int m : p) {
-                if (m > 0 && !all.contains(m)) all.add(m);
-            }
-        }
-        return all;
+        if (preciseEnabled(ctx)) return presetsList(ctx);
+        return systemPresetsList(ctx);
     }
 
     // 精细时间总开关：关闭时整个模块退化为系统原生（只有整点档位，无入口行、无删除态）
@@ -532,31 +525,22 @@ public final class Dnd17Hooks {
                                     RadioButton rbNorm = (RadioButton) checkObj;
                                     rbNorm.setChecked(want);
                                 }
-                                // 长按：弹系统风格确认框（取消 / 删除），不再进入任何"删除图标"状态。
-                                // 精细模式只允许删自定义档位（系统原生 4 档固定）；
-                                // 系统模式整张列表都来自系统 int 数组，可删，靠应用内"恢复系统默认"还原。
+                                // 长按：弹面板同材质的确认框（取消 / 删除），不再进入任何"删除图标"状态。
+                                // 两种模式下所有时长行都可删，删乱了用应用内"恢复系统默认时间"还原。
                                 Object itemViewObj = XposedHelpers.getObjectField(holder, "itemView");
                                 if (itemViewObj instanceof View) {
                                     final View itemView = (View) itemViewObj;
                                     final int rowMinutes = minutes;
-                                    Context rc = rowCtx != null ? rowCtx : itemView.getContext();
-                                    boolean deletable = !preciseEnabled(rc)
-                                            || !isSystemNativeMinutes(rowMinutes);
-                                    if (deletable) {
-                                        itemView.setOnLongClickListener(new View.OnLongClickListener() {
-                                            @Override
-                                            public boolean onLongClick(View v) {
-                                                Object t = lastTile;
-                                                showDeleteConfirm(t, v.getContext(), rowMinutes,
-                                                        v.getWindowToken());
-                                                return true;
-                                            }
-                                        });
-                                        itemView.setLongClickable(true);
-                                    } else {
-                                        itemView.setOnLongClickListener(null);
-                                        itemView.setLongClickable(false);
-                                    }
+                                    itemView.setOnLongClickListener(new View.OnLongClickListener() {
+                                        @Override
+                                        public boolean onLongClick(View v) {
+                                            Object t = lastTile;
+                                            showDeleteConfirm(t, v.getContext(), rowMinutes,
+                                                    v.getWindowToken());
+                                            return true;
+                                        }
+                                    });
+                                    itemView.setLongClickable(true);
                                 }
                             } catch (Throwable ignored) {
                                 // 单行文本失败不影响系统渲染
@@ -582,12 +566,12 @@ public final class Dnd17Hooks {
                         Object adpGate = XposedHelpers.getObjectField(param.thisObject, "f$0");
                         Object tileGate = XposedHelpers.getObjectField(adpGate, "this$0");
                         Context ctxGate = (Context) XposedHelpers.getObjectField(tileGate, "mContext");
-                        if (!preciseEnabled(ctxGate)) return;
+                        boolean precise = preciseEnabled(ctxGate);
                         // 记录点击时刻：重绑护栏据此把整表重绑推迟到按压高亮淡出之后
                         sClickAtMs = System.currentTimeMillis();
                         // 合成点击/手势被打断时 ACTION_UP 可能收不到，这里兜底把压暗的透明度复原
                         resetRowAlpha();
-                        XposedBridge.log("DNDCustom: click pos1=" + pos1
+                        XposedBridge.log("DNDCustom: click pos1=" + pos1 + " precise=" + precise
                                 + " t=" + (System.currentTimeMillis() % 100000));
                         if (pos1 <= 0) {
                             // "保持开启，直到手动关闭"：清掉模块的选中记账，交回系统判定
@@ -598,8 +582,8 @@ public final class Dnd17Hooks {
                         int idx = pos1 - 1;
                         List<Integer> all = sAllMinutes;
                         if (all == null) return;
-                        if (idx == all.size()) {
-                            // 末行「自定义时长…」：打开内嵌滚轮新增预设
+                        if (precise && idx == all.size()) {
+                            // 末行「自定义时长…」：打开内嵌滚轮新增预设（只有精细模式有这一行）
                             Object adp0 = XposedHelpers.getObjectField(param.thisObject, "f$0");
                             Object tile0 = XposedHelpers.getObjectField(adp0, "this$0");
                             Context ctx0 = (Context) XposedHelpers.getObjectField(tile0, "mContext");
@@ -608,8 +592,10 @@ public final class Dnd17Hooks {
                             XposedBridge.log("DNDCustom: open inline wheel");
                             return;
                         }
-                        if (idx < 0 || idx > all.size()) return;
+                        if (idx < 0 || idx >= all.size()) return;
                         int minutes = all.get(idx);
+                        // 系统模式下的整点档位：完全交回系统原链路，模块不做任何干预
+                        if (!precise && minutes % 60 == 0) return;
                         // 记账：无论整点还是非整点，圆点都跟着这条记录走
                         sPickedMinutes = minutes;
                         sPickAtMs = System.currentTimeMillis();
@@ -1252,49 +1238,138 @@ public final class Dnd17Hooks {
         hideDeleteIconDirect();
     }
 
-    /** 是否为精细模式下固定不可删的系统原生档位 */
-    private static boolean isSystemNativeMinutes(int minutes) {
-        for (int m : SYSTEM_NATIVE_MINUTES) {
+    /** 是否为默认档位（1/2/5/8 小时），仅用于提示与占位，不再限制删除 */
+    private static boolean isDefaultPresetMinutes(int minutes) {
+        for (int m : DEFAULT_PRESET_MINUTES) {
             if (m == minutes) return true;
         }
         return false;
     }
 
     /**
-     * 长按档位行 -> 系统风格确认框（取消 / 删除）。
-     * 用 Android 系统对话框（ColorOS 上即原生弹窗外观），不进入任何"删除图标"状态，
-     * 因此不会出现多条删除标识、删除态拦截其他档位点击、残留多选等问题。
+     * 长按档位行 -> 与 QS 面板同材质的确认框（取消 / 删除）。
+     * 底色、圆角、模糊、按钮排版都对齐免打扰面板本身，而不是 Android 原生 AlertDialog 外观，
+     * 也不进入任何"删除图标"状态，因此不会出现多条删除标识、删除态拦截其他档位点击、残留多选等问题。
      */
     private static void showDeleteConfirm(final Object tile, final Context ctx, final int minutes,
                                           final android.os.IBinder token) {
         if (ctx == null || tile == null) return;
         try {
-            AlertDialog d = new AlertDialog.Builder(
-                    ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle("删除档位")
-                    .setMessage("删除「" + formatPreset(minutes) + "」？")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("删除", new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface di, int which) {
-                            deleteDurationNewArch(tile, ctx, minutes);
-                        }
-                    })
-                    .create();
+            final Dialog d = new Dialog(ctx);
+            d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+            LinearLayout root = new LinearLayout(ctx);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setPadding(dp(ctx, 26), dp(ctx, 22), dp(ctx, 26), dp(ctx, 10));
+
+            TextView title = new TextView(ctx);
+            title.setText("删除档位");
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(0xFFFFFFFF);
+            root.addView(title);
+
+            TextView msg = new TextView(ctx);
+            msg.setText("删除「" + formatPreset(minutes) + "」？");
+            msg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            msg.setTextColor(0xB3FFFFFF);
+            LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mp.topMargin = dp(ctx, 10);
+            root.addView(msg, mp);
+
+            LinearLayout bar = new LinearLayout(ctx);
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            bar.setGravity(Gravity.END);
+            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            barLp.topMargin = dp(ctx, 16);
+            root.addView(bar, barLp);
+
+            TextView cancel = panelDialogButton(ctx, "取消", 0xFF9FC3FF);
+            cancel.setOnClickListener(v -> d.dismiss());
+            bar.addView(cancel);
+
+            TextView del = panelDialogButton(ctx, "删除", 0xFFFF6B6B);
+            del.setOnClickListener(v -> {
+                d.dismiss();
+                deleteDurationNewArch(tile, ctx, minutes);
+            });
+            bar.addView(del);
+
+            d.setContentView(root);
+            d.setCanceledOnTouchOutside(true);
+            Window w = d.getWindow();
+            if (w != null) {
+                w.setBackgroundDrawable(panelDialogBackground(ctx));
+                w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.dimAmount = 0.35f;
+                w.setAttributes(lp);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    try {
+                        w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                        w.setBackgroundBlurRadius(dp(ctx, 120));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
             attachToken(d, token);
             setOverlay(d);
             d.show();
-            XposedBridge.log("DNDCustom: delete dialog " + minutes + "min");
+            Window sw = d.getWindow();
+            if (sw != null) {
+                int width = (int) (ctx.getResources().getDisplayMetrics().widthPixels * 0.86f);
+                sw.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+            }
+            XposedBridge.log("DNDCustom: delete dialog(panel material) " + minutes + "min");
         } catch (Throwable t) {
             XposedBridge.log("DNDCustom: showDeleteConfirm err " + t);
         }
     }
 
-    /** 一键恢复系统默认档位（1/2/5/8 小时），用于系统模式被删空/删乱后的还原 */
+    /** 与 QS 面板同材质的对话框底：深色近不透明 + 28dp 圆角 + 极细高光描边 */
+    private static Drawable panelDialogBackground(Context ctx) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF1B1B1F);
+        bg.setCornerRadius(dp(ctx, 28));
+        bg.setStroke(Math.max(1, dp(ctx, 1)), 0x26FFFFFF);
+        return bg;
+    }
+
+    /** 面板风格文字按钮：无底、圆角水波纹、强调色文字 */
+    private static TextView panelDialogButton(Context ctx, String text, int color) {
+        TextView b = new TextView(ctx);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        b.setTextColor(color);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(ctx, 18), dp(ctx, 9), dp(ctx, 18), dp(ctx, 9));
+        GradientDrawable mask = new GradientDrawable();
+        mask.setCornerRadius(dp(ctx, 18));
+        mask.setColor(0xFFFFFFFF);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null, mask));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(ctx, 8);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** 一键恢复系统默认档位（1/2/5/8 小时）：只重置当前模式那一套数据，另一套保持不动 */
     private static void restoreSystemDefaults(Object tile) {
-        synchronized (currentDurations) {
-            currentDurations.clear();
-            currentDurations.addAll(Arrays.asList(1, 2, 5, 8));
+        try {
+            Context c0 = tile != null
+                    ? (Context) XposedHelpers.getObjectField(tile, "mContext") : null;
+            List<Integer> def = new ArrayList<>();
+            for (int m : DEFAULT_PRESET_MINUTES) def.add(m);
+            if (c0 != null && preciseEnabled(c0)) savePresets(c0, def);
+            else if (c0 != null) saveSystemPresets(c0, def);
+            synchronized (currentDurations) {
+                currentDurations.clear();
+                currentDurations.addAll(Arrays.asList(1, 2, 5, 8));
+            }
+        } catch (Throwable ignored) {
         }
         if (tile != null) {
             // 选中下标越界（原下标指向已不存在的档位）时归零，避免圆点停在不存在的行
@@ -1315,7 +1390,9 @@ public final class Dnd17Hooks {
             applyDurationsNewArch(tile);
             refreshList(tile);
         }
-        XposedBridge.log("DNDCustom: restore system defaults -> " + Arrays.toString(durationsArray()));
+        XposedBridge.log("DNDCustom: restore defaults, list="
+                + (tile != null ? sortedAllMinutes((Context) XposedHelpers.getObjectField(tile, "mContext"))
+                : "[]"));
     }
 
     /**
@@ -1541,14 +1618,15 @@ public final class Dnd17Hooks {
                 if (sel == d + 1) newSel = 0;
                 else if (sel > d + 1) newSel = sel - 1;
             }
-            if (isSystemDuration(minutes)) {
-                synchronized (currentDurations) {
-                    currentDurations.remove(Integer.valueOf(minutes / 60));
-                }
-            } else {
+            // 两套数据各删各的：系统模式删 system_presets，精细模式删 custom_presets
+            if (preciseEnabled(ctx)) {
                 List<Integer> presets = presetsList(ctx);
                 presets.remove(Integer.valueOf(minutes));
                 savePresets(ctx, presets);
+            } else {
+                List<Integer> sys = systemPresetsList(ctx);
+                sys.remove(Integer.valueOf(minutes));
+                saveSystemPresets(ctx, sys);
             }
             if (newSel != sel) {
                 try {
@@ -1603,11 +1681,17 @@ public final class Dnd17Hooks {
                             Object t = lastTile;
                             if (t != null) restoreSystemDefaults(t);
                             android.util.Log.i("DNDCustom", "proxy restore system defaults");
+                        } else if (OP_SYSTEM_PRESETS.equals(op)) {
+                            String val = it.getStringExtra(EXTRA_PRESETS);
+                            if (val != null) {
+                                Settings.Global.putString(c.getContentResolver(), KEY_SYSTEM_PRESETS, val);
+                                android.util.Log.i("DNDCustom", "proxy system presets: " + val);
+                            }
                         } else {
                             String val = it.getStringExtra(EXTRA_PRESETS);
                             if (val != null) {
                                 Settings.Global.putString(c.getContentResolver(), KEY_PRESETS, val);
-                                android.util.Log.i("DNDCustom", "proxy save ok: " + val);
+                                android.util.Log.i("DNDCustom", "proxy custom presets: " + val);
                             }
                         }
                     } catch (Throwable t) {
@@ -2190,12 +2274,26 @@ public final class Dnd17Hooks {
 
     // ---------- 改进4：预设档位（Settings.Global 存储 + 长按删除确认） ----------
 
+    /** 精细模式的档位表；键从未写过（null）时返回默认 1/2/5/8 小时，写过空串（用户全删）时返回空表 */
     public static List<Integer> presetsList(Context ctx) {
-        if (ctx == null) return new ArrayList<>();
+        return readMinutesList(ctx, KEY_PRESETS);
+    }
+
+    /** 系统模式的档位表；默认值与精细模式相同（1/2/5/8 小时），两套数据互不影响 */
+    public static List<Integer> systemPresetsList(Context ctx) {
+        return readMinutesList(ctx, KEY_SYSTEM_PRESETS);
+    }
+
+    private static List<Integer> readMinutesList(Context ctx, String key) {
         List<Integer> list = new ArrayList<>();
+        if (ctx == null) return list;
         try {
-            String raw = Settings.Global.getString(ctx.getContentResolver(), KEY_PRESETS);
-            if (raw != null && !raw.isEmpty()) {
+            String raw = Settings.Global.getString(ctx.getContentResolver(), key);
+            if (raw == null) {
+                for (int m : DEFAULT_PRESET_MINUTES) list.add(m);
+                return list;
+            }
+            if (!raw.isEmpty()) {
                 for (String s : raw.split(",")) {
                     try {
                         int v = Integer.parseInt(s.trim());
@@ -2206,9 +2304,28 @@ public final class Dnd17Hooks {
             }
             Collections.sort(list);
         } catch (Throwable t) {
-            android.util.Log.e("DNDCustom", "presetsList err " + t);
+            android.util.Log.e("DNDCustom", "readMinutesList err " + key + " " + t);
         }
         return list;
+    }
+
+    /** 写系统模式档位表（SystemUI 进程内直接写；失败由调用方的代理通道兜底） */
+    public static void saveSystemPresets(Context ctx, List<Integer> list) {
+        if (ctx == null) return;
+        try {
+            Settings.Global.putString(ctx.getContentResolver(), KEY_SYSTEM_PRESETS, joinMinutes(list));
+        } catch (Throwable t) {
+            android.util.Log.e("DNDCustom", "saveSystemPresets err " + t);
+        }
+    }
+
+    private static String joinMinutes(List<Integer> list) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(list.get(i));
+        }
+        return sb.toString();
     }
 
     /** 模块被 LSPosed 加载时写入激活标志（管理面板据此显示"已激活/未激活"）。
@@ -2643,7 +2760,7 @@ public final class Dnd17Hooks {
 
     // SystemUI 非 Activity 上下文无法直接弹 Dialog，需使用系统浮窗类型窗口；
     // QS 面板窗口层级较高（status bar panel），依次尝试更高/同级类型直到可用
-    private static void attachToken(AlertDialog d, android.os.IBinder token) {
+    private static void attachToken(Dialog d, android.os.IBinder token) {
         try {
             if (token != null) {
                 android.view.WindowManager.LayoutParams lp = d.getWindow().getAttributes();
@@ -2656,7 +2773,7 @@ public final class Dnd17Hooks {
         }
     }
 
-    private static void setOverlay(AlertDialog d) {
+    private static void setOverlay(Dialog d) {
         // 依次尝试更高/同级窗口类型（QS 面板为 status bar panel 级别）
         int[] types = {1000 /*TYPE_STATUS_BAR_PANEL*/, 2003 /*TYPE_SYSTEM_ALERT*/, 2038 /*TYPE_APPLICATION_OVERLAY*/};
         for (int t : types) {

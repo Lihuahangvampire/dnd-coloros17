@@ -126,7 +126,8 @@ private fun ThemeModeIcon(
 
 private const val KEY_PRECISE = "dnd_precise_enabled"
 private const val KEY_PRESETS = "dnd_custom_presets"
-private const val SYSTEM_MINUTES = "60,120,300,480"
+private const val KEY_SYSTEM_PRESETS = "dnd_system_presets"
+private val DEFAULT_MINUTES = listOf(60, 120, 300, 480)
 
 /** 与 SystemUI 内 hook 约定的同步通道：应用写 Settings.Global 无权限，由模块代写并立刻刷新磁贴 */
 private const val ACTION_PROXY_SAVE = "com.dnd.coloros17.action.PROXY_SAVE"
@@ -134,26 +135,33 @@ private const val EXTRA_OP = "op"
 private const val EXTRA_PRESETS = "presets"
 private const val EXTRA_PRECISE = "precise"
 private const val OP_PRESETS = "presets"
+private const val OP_SYSTEM_PRESETS = "system_presets"
 private const val OP_PRECISE = "precise"
 private const val OP_RESTORE = "restore"
 
-/** 写预设：直写（有权限时）+ 广播都发，广播让 SystemUI 内的 hook 立刻重建磁贴列表 */
-private fun writePresets(context: Context, presets: List<Int>) {
+/** 写一套档位：直写（有权限时）+ 广播都发，广播让 SystemUI 内的 hook 立刻重建磁贴列表 */
+private fun writeMinutes(context: Context, key: String, op: String, presets: List<Int>) {
     val csv = presets.joinToString(",")
     try {
-        Settings.Global.putString(context.contentResolver, KEY_PRESETS, csv)
+        Settings.Global.putString(context.contentResolver, key, csv)
     } catch (t: Throwable) {
     }
     try {
         context.sendBroadcast(
             Intent(ACTION_PROXY_SAVE)
                 .setPackage("com.android.systemui")
-                .putExtra(EXTRA_OP, OP_PRESETS)
+                .putExtra(EXTRA_OP, op)
                 .putExtra(EXTRA_PRESETS, csv),
         )
     } catch (t: Throwable) {
     }
 }
+
+private fun writePresets(context: Context, presets: List<Int>) =
+    writeMinutes(context, KEY_PRESETS, OP_PRESETS, presets)
+
+private fun writeSystemPresets(context: Context, presets: List<Int>) =
+    writeMinutes(context, KEY_SYSTEM_PRESETS, OP_SYSTEM_PRESETS, presets)
 
 private fun writePrecise(context: Context, on: Boolean) {
     try {
@@ -188,12 +196,29 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var precise by remember { mutableStateOf(true) }
-    var presets by remember { mutableStateOf(listOf<Int>()) }
+    var presets by remember { mutableStateOf(DEFAULT_MINUTES) }
+    var systemPresets by remember { mutableStateOf(DEFAULT_MINUTES) }
     var moduleActive by remember { mutableStateOf(false) }
     var hasRoot by remember { mutableStateOf(false) }
     var refresh by remember { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Int?>(null) }
+
+    fun readMinutes(key: String): List<Int> =
+        try {
+            val raw = Settings.Global.getString(context.contentResolver, key)
+            if (raw == null) {
+                DEFAULT_MINUTES
+            } else {
+                raw.split(',')
+                    .mapNotNull { it.trim().toIntOrNull() }
+                    .filter { it in 1..1440 }
+                    .distinct()
+                    .sorted()
+            }
+        } catch (t: Throwable) {
+            DEFAULT_MINUTES
+        }
 
     fun reload() {
         precise = try {
@@ -212,17 +237,14 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
         } catch (t: Throwable) {
             false
         }
-        presets = try {
-            val raw = Settings.Global.getString(context.contentResolver, KEY_PRESETS) ?: ""
-            raw.split(',')
-                .mapNotNull { it.trim().toIntOrNull() }
-                .filter { it in 1..1440 }
-                .distinct()
-                .sorted()
-        } catch (t: Throwable) {
-            emptyList()
-        }
+        presets = readMinutes(KEY_PRESETS)
+        systemPresets = readMinutes(KEY_SYSTEM_PRESETS)
         refresh++
+    }
+
+    val activePresets = if (precise) presets else systemPresets
+    fun saveActive(list: List<Int>) {
+        if (precise) writePresets(context, list) else writeSystemPresets(context, list)
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -301,11 +323,11 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                             IrisListItem(
                                 headline = "精细时间档位",
                                 supporting = if (precise) {
-                                    "磁贴面板 = 系统原生 4 档 + 自定义档位（不混排）；" +
-                                        "长按自定义档位可删除"
+                                    "磁贴只用自定义档位（默认 1/2/5/8 小时，可加非整点时长）；" +
+                                        "长按可删，应用内一键恢复"
                                 } else {
-                                    "磁贴面板只用系统原生档位；可在面板里长按删除，" +
-                                        "应用内可一键恢复"
+                                    "磁贴只用系统原生档位（默认 1/2/5/8 小时，可增删）；" +
+                                        "长按可删，应用内一键恢复"
                                 },
                                 trailing = {
                                     IrisSwitch(checked = precise, onCheckedChange = { on ->
@@ -319,10 +341,14 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         }
                     }
 
-                    IrisSectionHeader("自定义档位", topPadding = 24.dp)
+                    // 只保留一张档位卡片：内容跟随精细开关切换（系统原生档位 / 自定义档位）
+                    IrisSectionHeader(
+                        if (precise) "自定义档位" else "系统原生档位",
+                        topPadding = 24.dp,
+                    )
 
                     IrisGroupedList {
-                        presets.forEach { minutes ->
+                        activePresets.forEach { minutes ->
                             item {
                                 IrisListItem(
                                     headline = Dnd17Hooks.formatPreset(minutes),
@@ -331,11 +357,11 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                                 )
                             }
                         }
-                        if (presets.isEmpty()) {
+                        if (activePresets.isEmpty()) {
                             item {
                                 IrisListItem(
-                                    headline = "暂无自定义档位",
-                                    supporting = "点下面的“新增档位”添加，例如 1 小时 32 分钟",
+                                    headline = "暂无档位",
+                                    supporting = "点下面的“新增档位”添加，或一键恢复系统默认时间",
                                 )
                             }
                         }
@@ -346,25 +372,14 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                                 onClick = { showAdd = true },
                             )
                         }
-                    }
-
-                    IrisSectionHeader("系统原生档位", topPadding = 24.dp)
-                    IrisGroupedList {
-                        SYSTEM_MINUTES.split(',')
-                            .mapNotNull { it.trim().toIntOrNull() }
-                            .forEach { minutes ->
-                                item {
-                                    IrisListItem(
-                                        headline = Dnd17Hooks.formatPreset(minutes),
-                                        value = "系统原生",
-                                        supporting = "精细模式下固定保留；关闭精细后可长按删除",
-                                    )
-                                }
-                            }
                         item {
                             IrisListItem(
                                 headline = "恢复系统默认时间",
-                                supporting = "把磁贴面板的系统档位重置为 1 / 2 / 5 / 8 小时",
+                                supporting = if (precise) {
+                                    "把自定义档位重置为 1 / 2 / 5 / 8 小时"
+                                } else {
+                                    "把系统原生档位重置为 1 / 2 / 5 / 8 小时"
+                                },
                                 showChevron = true,
                                 onClick = {
                                     requestRestoreSystem(context)
@@ -380,8 +395,9 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         item {
                             IrisListItem(
                                 headline = "两种模式、两套数据",
-                                supporting = "精细开：系统 4 档 + 自定义档位（应用里增删，磁贴长按删）。" +
-                                    "精细关：只剩系统档位，直接在磁贴里长按删除，二者互不影响。",
+                                supporting = "精细开：只用自定义档位（默认 1/2/5/8 小时，可加非整点时长）。" +
+                                    "精细关：只用系统原生 int 档位（同样可增删）。" +
+                                    "两套数据完全独立，磁贴与应用双向同步。",
                             )
                         }
                         item {
@@ -394,7 +410,7 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
                         item {
                             IrisListItem(
                                 headline = "版本",
-                                value = "17.2.27",
+                                value = "17.2.28",
                             )
                         }
                     }
@@ -405,11 +421,11 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
 
     if (showAdd) {
         AddDialog(
-            existing = presets,
+            existing = activePresets,
             onDismiss = { showAdd = false },
             onConfirm = { minutes ->
-                val merged = (presets + minutes).distinct().sorted()
-                writePresets(context, merged)
+                val merged = (activePresets + minutes).distinct().sorted()
+                saveActive(merged)
                 showAdd = false
                 Handler(Looper.getMainLooper()).postDelayed({ reload() }, 300)
             },
@@ -426,8 +442,7 @@ private fun SettingsPage(themeMode: Int, onCycleTheme: () -> Unit) {
             dismissText = "取消",
             destructive = true,
             onConfirm = {
-                val merged = presets.filter { it != minutes }
-                writePresets(context, merged)
+                saveActive(activePresets.filter { it != minutes })
                 pendingDelete = null
                 Handler(Looper.getMainLooper()).postDelayed({ reload() }, 300)
             },
@@ -445,7 +460,7 @@ private fun AddDialog(
     var minutes by remember { mutableStateOf(45) }
 
     val total = hours * 60 + minutes
-    val duplicate = existing.contains(total) || SYSTEM_MINUTES.split(',').map { it.toInt() }.contains(total)
+    val duplicate = existing.contains(total)
     val valid = total in 1..1440 && !duplicate && existing.size < 10
 
     IrisDialog(
@@ -454,7 +469,7 @@ private fun AddDialog(
         title = "新增档位",
         message = when {
             duplicate -> "该时长已存在"
-            existing.size >= 10 -> "自定义档位最多 10 个"
+            existing.size >= 10 -> "档位最多 10 个"
             else -> "总时长 ${Dnd17Hooks.formatPreset(total.coerceAtLeast(1))}"
         },
         confirmText = "添加",
