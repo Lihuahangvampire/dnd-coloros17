@@ -59,9 +59,17 @@ public final class Dnd17Hooks {
     private static final int CUSTOM_MIN_KEY = 0x7f0a0002;
     // 用户预设档位（分钟，逗号分隔）存储键
     private static final String KEY_PRESETS = "dnd_custom_presets";
-    // 管理面板（独立进程）无写 Settings.Global 权限：通过广播交由 SystemUI（hook 进程）代理写入
+    // 精细时间总开关（1 = 精细，0 = 纯系统原生）
+    private static final String KEY_PRECISE = "dnd_precise_enabled";
+    // 管理面板（普通应用进程）无写 Settings.Global 权限：通过广播交由 SystemUI（hook 进程）代理写入，
+    // 顺带立刻刷新磁贴面板列表，实现"应用 <-> 磁贴"双向同步
     private static final String ACTION_PROXY_SAVE = "com.dnd.coloros17" + ".action.PROXY_SAVE";
     private static final String EXTRA_PRESETS = "presets";
+    private static final String EXTRA_OP = "op";
+    private static final String EXTRA_PRECISE = "precise";
+    private static final String OP_PRESETS = "presets";
+    private static final String OP_PRECISE = "precise";
+    private static final String OP_RESTORE = "restore";
     private static volatile boolean proxyReceiverReady = false;
 
     // 当前选中的预设档位（分钟）；系统档位/直到下次切换/倒计时变化时归 -1
@@ -217,18 +225,32 @@ public final class Dnd17Hooks {
         return false;
     }
 
-    /** 排序后的全部档位分钟列表（系统档位小时*60 + 用户预设分钟，升序混排） */
+    /** 系统原生档位（毫秒口径为分钟）：精细模式下的固定前缀，不可删除 */
+    private static final int[] SYSTEM_NATIVE_MINUTES = {60, 120, 300, 480};
+
+    /**
+     * 档位列表组装（两种模式各用一套数据源，互不混排）：
+     * - 精细关闭（系统模式）：只用系统原生 int 数组对应的档位（currentDurations，可删、可一键恢复）
+     * - 精细开启（精细模式）：系统原生 4 档作前缀 + 自定义档位（独立存储 dnd_custom_presets）升序后缀
+     */
     private static List<Integer> sortedAllMinutes(Context ctx) {
         ensureDurations();
         List<Integer> all = new ArrayList<>();
-        synchronized (currentDurations) {
-            for (int h : currentDurations) all.add(h * 60);
+        if (!preciseEnabled(ctx)) {
+            synchronized (currentDurations) {
+                for (int h : currentDurations) all.add(h * 60);
+            }
+            return all;
         }
-        if (preciseEnabled(ctx)) {
-            List<Integer> presets = presetsList(ctx);
-            if (presets != null) all.addAll(presets);
+        for (int m : SYSTEM_NATIVE_MINUTES) all.add(m);
+        List<Integer> presets = presetsList(ctx);
+        if (presets != null) {
+            List<Integer> p = new ArrayList<>(presets);
+            Collections.sort(p);
+            for (int m : p) {
+                if (m > 0 && !all.contains(m)) all.add(m);
+            }
         }
-        Collections.sort(all);
         return all;
     }
 
@@ -356,6 +378,13 @@ public final class Dnd17Hooks {
                     try {
                         applyDurationsNewArch(param.thisObject);
                         lastTile = param.thisObject;
+                        // 常驻注册同步接收器：应用侧任何写入都经此落到 SystemUI 并立刻刷新面板
+                        try {
+                            Context c0 = (Context) XposedHelpers.getObjectField(
+                                    param.thisObject, "mContext");
+                            ensureProxyReceiver(c0);
+                        } catch (Throwable ignored) {
+                        }
                         XposedBridge.log("DNDCustom: new-arch durations -> "
                                 + Arrays.toString(durationsArray()));
                     } catch (Throwable t) {
@@ -383,6 +412,12 @@ public final class Dnd17Hooks {
                         protected void beforeHookedMethod(MethodHookParam param) {
                             try {
                                 applyDurationsNewArch(param.thisObject);
+                                try {
+                                    Context c0 = (Context) XposedHelpers.getObjectField(
+                                            param.thisObject, "mContext");
+                                    ensureProxyReceiver(c0);
+                                } catch (Throwable ignored) {
+                                }
                                 // 免打扰开/关会触发状态更新：关闭时清掉模块记账，
                                 // 保证"关闭再打开"后圆点/删除态跟真实状态一致
                                 syncPickWithRealityNewArch(param.thisObject);
@@ -418,7 +453,8 @@ public final class Dnd17Hooks {
                                     if (iv0 instanceof View) rowCtx = ((View) iv0).getContext();
                                 } catch (Throwable ignored) {
                                 }
-                                if (!preciseEnabled(rowCtx)) return;
+                                // 两种模式都要接管长按（系统模式=删系统档位，精细模式=删自定义档位），
+                                // 所以这里不做 precise 早退；标题/圆点按各自列表渲染即可。
                                 // 恢复系统原生按压高亮（COUIStateEffectDrawable）。
                                 // 白闪的真正成因是：抬手后系统整表重绑，正在淡出的高亮跟被复用的
                                 // View 一起跑到上一个下标。解决办法不是关掉高亮，而是让重绑等
@@ -495,32 +531,32 @@ public final class Dnd17Hooks {
                                     }
                                     RadioButton rbNorm = (RadioButton) checkObj;
                                     rbNorm.setChecked(want);
-                                    // 非删除态时，把被长按替换成红叉的圆点还原回系统原生 drawable。
-                                    // 这里处于正常 bind 渲染时刻，setButtonDrawable 是安全的。
-                                    Drawable origD = sOrigButtonDrawable;
-                                    if (pendingDeleteMinutes == -1 && origD != null) {
-                                        try {
-                                            Drawable cur = rbNorm.getButtonDrawable();
-                                            if (cur != origD) {
-                                                rbNorm.setButtonDrawable(origD);
-                                            }
-                                        } catch (Throwable ignored) {
-                                        }
-                                    }
                                 }
-                                // 长按进入删除态：只临时替换圆点 drawable，不改行结构、不 notify。
+                                // 长按：弹系统风格确认框（取消 / 删除），不再进入任何"删除图标"状态。
+                                // 精细模式只允许删自定义档位（系统原生 4 档固定）；
+                                // 系统模式整张列表都来自系统 int 数组，可删，靠应用内"恢复系统默认"还原。
                                 Object itemViewObj = XposedHelpers.getObjectField(holder, "itemView");
-                                if (itemViewObj instanceof View && checkObj instanceof RadioButton) {
+                                if (itemViewObj instanceof View) {
                                     final View itemView = (View) itemViewObj;
-                                    final RadioButton checkRb = (RadioButton) checkObj;
-                                    itemView.setOnLongClickListener(new View.OnLongClickListener() {
-                                        @Override
-                                        public boolean onLongClick(View v) {
-                                            // 长按把圆点临时换成红叉进入删除态，不改行结构、不 notify
-                                            enterDeleteModeNewArch(minutes, checkRb);
-                                            return true;
-                                        }
-                                    });
+                                    final int rowMinutes = minutes;
+                                    Context rc = rowCtx != null ? rowCtx : itemView.getContext();
+                                    boolean deletable = !preciseEnabled(rc)
+                                            || !isSystemNativeMinutes(rowMinutes);
+                                    if (deletable) {
+                                        itemView.setOnLongClickListener(new View.OnLongClickListener() {
+                                            @Override
+                                            public boolean onLongClick(View v) {
+                                                Object t = lastTile;
+                                                showDeleteConfirm(t, v.getContext(), rowMinutes,
+                                                        v.getWindowToken());
+                                                return true;
+                                            }
+                                        });
+                                        itemView.setLongClickable(true);
+                                    } else {
+                                        itemView.setOnLongClickListener(null);
+                                        itemView.setLongClickable(false);
+                                    }
                                 }
                             } catch (Throwable ignored) {
                                 // 单行文本失败不影响系统渲染
@@ -553,34 +589,6 @@ public final class Dnd17Hooks {
                         resetRowAlpha();
                         XposedBridge.log("DNDCustom: click pos1=" + pos1
                                 + " t=" + (System.currentTimeMillis() % 100000));
-                        // 删除态下点行：先撤回删除标识，再执行本次操作。
-                        // - 点删除态行本身 = 确认删除该档位；
-                        // - 点其他行 = 撤回红叉后，照常选中该档位（不吞掉点击）。
-                        if (pendingDeleteMinutes != -1) {
-                            int delMinutes = -1;
-                            Object delTile = null;
-                            Context delCtx = null;
-                            try {
-                                Object adp = XposedHelpers.getObjectField(param.thisObject, "f$0");
-                                delTile = XposedHelpers.getObjectField(adp, "this$0");
-                                delCtx = (Context) XposedHelpers.getObjectField(delTile, "mContext");
-                                List<Integer> allDel = sAllMinutes;
-                                if (allDel != null && pos1 >= 1 && pos1 <= allDel.size()) {
-                                    int dm = allDel.get(pos1 - 1);
-                                    if (dm == pendingDeleteMinutes) delMinutes = dm;
-                                }
-                            } catch (Throwable ignored) {
-                            }
-                            // 先撤回上一删除态（红叉还原回圆点；此时列表 VISIBLE，安全）
-                            restoreDeleteIconNow();
-                            exitDeleteModeNewArch();
-                            if (delMinutes > 0 && delTile != null && delCtx != null) {
-                                deleteDurationNewArch(delTile, delCtx, delMinutes);
-                                param.setResult(null);
-                                return;
-                            }
-                            // 非删除操作：继续往下走正常选中逻辑
-                        }
                         if (pos1 <= 0) {
                             // "保持开启，直到手动关闭"：清掉模块的选中记账，交回系统判定
                             sPickedMinutes = -1;
@@ -723,6 +731,23 @@ public final class Dnd17Hooks {
                                         + " shown=" + (list != null && list.isShown())
                                         + " zen=" + zenNow);
                                 if (zenNow != 0 && list != null) {
+                                    // 系统在 createDetailView 里会用原生档位重置 mZenModeDurationTime，
+                                    // 构建行时用的就是重置后的数组。必须在它返回后重新写一次，
+                                    // 再统一 notify 一次（只 notify 一次，避免高度算 0 导致空白面板）。
+                                    boolean changed = writeDurationsField(tile);
+                                    XposedBridge.log("DNDCustom: cDV after rewrite changed=" + changed
+                                            + " field=" + Arrays.toString((int[]) XposedHelpers
+                                            .getObjectField(tile, "mZenModeDurationTime"))
+                                            + " sAll=" + sAllMinutes);
+                                    try {
+                                        Object adp = XposedHelpers.getObjectField(tile, "mAdapter");
+                                        if (adp != null) {
+                                            Object cnt = XposedHelpers.callMethod(adp, "getItemCount");
+                                            XposedBridge.log("DNDCustom: adapter count=" + cnt
+                                                    + " cls=" + adp.getClass().getName());
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
                                     try {
                                         Object adp = XposedHelpers.getObjectField(tile, "mAdapter");
                                         if (adp != null) XposedHelpers.callMethod(adp, "notifyDataSetChanged");
@@ -797,48 +822,47 @@ public final class Dnd17Hooks {
      * lambda.onClick 的 before hook（整小时放行、非整点接管）保证。
      */
     private static void applyDurationsNewArch(Object tile) {
-        try {
-            Context ctx = (Context) XposedHelpers.getObjectField(tile, "mContext");
-            List<Integer> all = sortedAllMinutes(ctx);
-            if (all.isEmpty()) return;
-            // 精细时间关闭：退回系统原生的整点档位（1/2/5/8 小时），不插入入口行
-            if (!preciseEnabled(ctx)) {
-                sAllMinutes = new ArrayList<>(all);
-                Object curOff = XposedHelpers.getObjectField(tile, "mZenModeDurationTime");
-                if (curOff instanceof int[] && ((int[]) curOff).length == all.size()) return;
-                int[] stock = new int[all.size()];
-                for (int i = 0; i < stock.length; i++) stock[i] = Math.max(1, all.get(i) / 60);
-                XposedHelpers.setObjectField(tile, "mZenModeDurationTime", stock);
-                try {
-                    Object adp = XposedHelpers.getObjectField(tile, "mAdapter");
-                    if (adp != null) XposedHelpers.callMethod(adp, "notifyDataSetChanged");
-                } catch (Throwable ignored) {
-                }
-                XposedBridge.log("DND17: precise off -> stock " + Arrays.toString(stock));
-                return;
-            }
-            // 混排列表 + 末尾"自定义时长…"入口占位槽（入口行由 bind 接管渲染为入口样式）
-            int[] want = new int[all.size() + 1];
-            for (int i = 0; i < all.size(); i++) {
-                int m = all.get(i);
-                want[i] = (m % 60 == 0)
-                        ? Math.max(1, m / 60)
-                        : Math.max(1, Math.round(m / 60f));
-            }
-            want[all.size()] = 1; // 入口占位：撑起"自定义时长…"行
-            sAllMinutes = new ArrayList<>(all);
-            Object cur = XposedHelpers.getObjectField(tile, "mZenModeDurationTime");
-            if (cur instanceof int[] && Arrays.equals((int[]) cur, want)) return;
-            XposedHelpers.setObjectField(tile, "mZenModeDurationTime", want);
-            XposedBridge.log("DNDCustom: mZenModeDurationTime -> " + Arrays.toString(want)
-                    + " minutes=" + all);
+        if (writeDurationsField(tile)) {
             try {
                 Object adp = XposedHelpers.getObjectField(tile, "mAdapter");
                 if (adp != null) XposedHelpers.callMethod(adp, "notifyDataSetChanged");
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    /**
+     * 只写 mZenModeDurationTime，不 notify（返回是否发生变化）。
+     * 拆出来是因为 createDetailView 的系统实现会在构建行之前重置该字段：
+     * 必须在它返回之后重新写一次，再统一 notify 一次。
+     */
+    private static boolean writeDurationsField(Object tile) {
+        try {
+            Context ctx = (Context) XposedHelpers.getObjectField(tile, "mContext");
+            boolean precise = preciseEnabled(ctx);
+            List<Integer> all = sortedAllMinutes(ctx);
+            sAllMinutes = new ArrayList<>(all);
+            // 精细关闭：列表完全等于系统原生档位，不注入任何占位槽/入口行
+            int extra = precise ? 1 : 0;
+            int[] want = new int[all.size() + extra];
+            for (int i = 0; i < all.size(); i++) {
+                int m = all.get(i);
+                // 系统按"小时"渲染原生行并据此决定行数：这里必须全部给正数（0 会被当成空槽丢掉），
+                // 非整点档位先按四舍五入成小时占位，真实标题由 bind 钩子用精确分钟覆盖
+                want[i] = Math.max(1, Math.round(m / 60f));
+            }
+            if (precise) want[all.size()] = 1; // 入口占位：撑起"自定义时长…"行
+            Object cur = XposedHelpers.getObjectField(tile, "mZenModeDurationTime");
+            boolean changed = !(cur instanceof int[] && Arrays.equals((int[]) cur, want));
+            if (changed) {
+                XposedHelpers.setObjectField(tile, "mZenModeDurationTime", want);
+                XposedBridge.log("DNDCustom: durations -> " + Arrays.toString(want)
+                        + " minutes=" + all + " precise=" + precise);
+            }
+            return changed;
         } catch (Throwable t) {
-            XposedBridge.log("DNDCustom: applyDurationsNewArch err " + t);
+            XposedBridge.log("DNDCustom: writeDurationsField err " + t);
+            return false;
         }
     }
 
@@ -1228,6 +1252,72 @@ public final class Dnd17Hooks {
         hideDeleteIconDirect();
     }
 
+    /** 是否为精细模式下固定不可删的系统原生档位 */
+    private static boolean isSystemNativeMinutes(int minutes) {
+        for (int m : SYSTEM_NATIVE_MINUTES) {
+            if (m == minutes) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 长按档位行 -> 系统风格确认框（取消 / 删除）。
+     * 用 Android 系统对话框（ColorOS 上即原生弹窗外观），不进入任何"删除图标"状态，
+     * 因此不会出现多条删除标识、删除态拦截其他档位点击、残留多选等问题。
+     */
+    private static void showDeleteConfirm(final Object tile, final Context ctx, final int minutes,
+                                          final android.os.IBinder token) {
+        if (ctx == null || tile == null) return;
+        try {
+            AlertDialog d = new AlertDialog.Builder(
+                    ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("删除档位")
+                    .setMessage("删除「" + formatPreset(minutes) + "」？")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface di, int which) {
+                            deleteDurationNewArch(tile, ctx, minutes);
+                        }
+                    })
+                    .create();
+            attachToken(d, token);
+            setOverlay(d);
+            d.show();
+            XposedBridge.log("DNDCustom: delete dialog " + minutes + "min");
+        } catch (Throwable t) {
+            XposedBridge.log("DNDCustom: showDeleteConfirm err " + t);
+        }
+    }
+
+    /** 一键恢复系统默认档位（1/2/5/8 小时），用于系统模式被删空/删乱后的还原 */
+    private static void restoreSystemDefaults(Object tile) {
+        synchronized (currentDurations) {
+            currentDurations.clear();
+            currentDurations.addAll(Arrays.asList(1, 2, 5, 8));
+        }
+        if (tile != null) {
+            // 选中下标越界（原下标指向已不存在的档位）时归零，避免圆点停在不存在的行
+            try {
+                Context c = (Context) XposedHelpers.getObjectField(tile, "mContext");
+                int sel = Settings.Secure.getInt(c.getContentResolver(),
+                        "zen_mode_duration_selected", 0);
+                int size = sortedAllMinutes(c).size();
+                if (sel > size) {
+                    Object sui = XposedHelpers.getObjectField(tile, "mSelectedUserInteractor");
+                    int userId = (Integer) XposedHelpers.callMethod(sui, "getSelectedUserId");
+                    XposedHelpers.callStaticMethod(Settings.Secure.class, "putIntForUser",
+                            c.getContentResolver(), "zen_mode_duration_selected", 0, userId);
+                }
+            } catch (Throwable ignored) {
+            }
+            sPickedMinutes = -1;
+            applyDurationsNewArch(tile);
+            refreshList(tile);
+        }
+        XposedBridge.log("DNDCustom: restore system defaults -> " + Arrays.toString(durationsArray()));
+    }
+
     /**
      * 就地刷新档位圆点：遍历 RecyclerView 当前可见子项，按 adapter position 设置选中态。
      * 不触达 Adapter，不会重绑/重建任何行，因此不会打断按压态，也不会产生闪动。
@@ -1501,12 +1591,36 @@ public final class Dnd17Hooks {
             BroadcastReceiver r = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent it) {
-                    String val = it.getStringExtra(EXTRA_PRESETS);
+                    String op = it.getStringExtra(EXTRA_OP);
                     try {
-                        Settings.Global.putString(c.getContentResolver(), KEY_PRESETS, val);
-                        android.util.Log.i("DNDCustom", "proxy save ok: " + val);
+                        if (OP_PRECISE.equals(op)) {
+                            Settings.Global.putInt(c.getContentResolver(), KEY_PRECISE,
+                                    it.getBooleanExtra(EXTRA_PRECISE, true) ? 1 : 0);
+                            sPreciseAt = 0L; // 让精确开关缓存立即失效
+                            android.util.Log.i("DNDCustom", "proxy precise -> "
+                                    + it.getBooleanExtra(EXTRA_PRECISE, true));
+                        } else if (OP_RESTORE.equals(op)) {
+                            Object t = lastTile;
+                            if (t != null) restoreSystemDefaults(t);
+                            android.util.Log.i("DNDCustom", "proxy restore system defaults");
+                        } else {
+                            String val = it.getStringExtra(EXTRA_PRESETS);
+                            if (val != null) {
+                                Settings.Global.putString(c.getContentResolver(), KEY_PRESETS, val);
+                                android.util.Log.i("DNDCustom", "proxy save ok: " + val);
+                            }
+                        }
                     } catch (Throwable t) {
-                        android.util.Log.e("DNDCustom", "proxy save err " + t);
+                        android.util.Log.e("DNDCustom", "proxy write err " + t);
+                    }
+                    // 写完后立刻把磁贴面板列表与应用侧对齐（面板开着时能实时看到变化）
+                    Object t = lastTile;
+                    if (t != null) {
+                        try {
+                            applyDurationsNewArch(t);
+                            refreshList(t);
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
             };

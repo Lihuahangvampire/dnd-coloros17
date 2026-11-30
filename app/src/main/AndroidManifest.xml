@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 直写 Settings.Global 用；未授权时自动退回 SystemUI 内的代理广播，功能不受影响 -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+
     <application
         android:label="免打扰时长 17"
         android:theme="@style/Theme.Dnd17"

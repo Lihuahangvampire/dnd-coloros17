@@ -7,8 +7,8 @@ android {
 
     defaultConfig {
         applicationId = "com.dnd.coloros17"
-        versionCode = 170225
-        versionName = "17.2.25"
+        versionCode = 170227
+        versionName = "17.2.27"
     }
 
     buildTypes {
